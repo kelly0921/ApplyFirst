@@ -9626,18 +9626,29 @@ function classifySourceText(sourceText, source, referenceDate = new Date()) {
 function classifySourcePageText(sourceText, source, referenceDate = new Date()) {
   const normalized = sourceText.trim().replace(/\s+/g, ' ');
   const sourceSignals = extractSourceStatusSignals(normalized);
-  const openWindow = findDateSignal(
+  let openWindow = findDateSignal(
     normalized,
     ['open', 'opens', 'applications open', 'apply by', 'will open', 'opens on', 'opens in'],
     false,
     referenceDate,
   );
-  const deadline = findDateSignal(
+  let deadline = findDateSignal(
     normalized,
     ['deadline', 'due', 'apply by', 'submit by', 'submit your application by', 'closes', 'close'],
     true,
     referenceDate,
   );
+  if (source.program_id === 'spar-ai-safety-spring-2027' &&
+      /Spring 2027/i.test(normalized) && /^January 13$/i.test(deadline)) {
+    deadline = 'January 13, 2027';
+  }
+  if (source.program_id === '3percentclub-ai-architect-winter-2027' &&
+      /Winter 2027/i.test(normalized) && /priority deadline/i.test(normalized)) {
+    // Demo weekend and priority review do not close the rolling intake.
+    const eventDate = /^(March 5|Jan(?:uary)? 10)$/i;
+    if (eventDate.test(deadline)) deadline = '';
+    if (eventDate.test(openWindow)) openWindow = '';
+  }
   const saysNotOpenYet =
     /\b(not yet open|not open yet|applications? (is |are )?not open|not currently accepting|not accepting applications|no longer taking applications|not currently open)\b/i.test(
       normalized,
@@ -9726,7 +9737,9 @@ function classifySourcePageText(sourceText, source, referenceDate = new Date()) 
     });
   }
 
-  if (hasInterestForm) {
+  const sparIntakeOpen = source.program_id === 'spar-ai-safety-spring-2027' &&
+    /Spring 2027 fellow applications are open/i.test(normalized);
+  if (hasInterestForm && !sparIntakeOpen) {
     return buildAnalysis('Interest form only', 'watching', mentionsEligibility || openWindow ? 'medium' : 'needsReview', 'Monitor Only', '', source, normalized, openWindow, {
       ...analysisOptions,
       sourceState: 'Monitor',

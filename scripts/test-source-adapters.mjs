@@ -10,6 +10,17 @@ import {
 } from '../workers/source-adapters.js';
 import { classifySourceText } from '../workers/applyfirst-watch-worker.js';
 
+const decemberCheck = new Date('2026-12-18T17:00:00Z');
+const sparSource = { program_id: 'spar-ai-safety-spring-2027' };
+const sparText = 'Spring 2027 fellow applications are open! Apply now. Apply by January 13. Sign up for updates.';
+assert.equal(classifySourceText(sparText, sparSource, decemberCheck).suggestedStatus, 'open');
+assert.equal(classifySourceText(sparText, sparSource, new Date('2027-01-15T12:00:00Z')).result, 'Deadline passed');
+assert.equal(classifySourceText('Sign up for updates.', sparSource, decemberCheck).result, 'Interest form only');
+assert.equal(classifySourceText(
+  'Winter 2027 applications are open. Priority deadline: Jan 10. Rolling if space remains. Demo March 5. Apply now.',
+  { program_id: '3percentclub-ai-architect-winter-2027' }, decemberCheck,
+).suggestedStatus, 'open');
+
 assert.equal(
   detectOfficialSourceType('https://job-boards.greenhouse.io/virtu/jobs/8445018002'),
   'greenhouse_posting',
