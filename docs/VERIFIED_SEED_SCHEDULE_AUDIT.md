@@ -131,3 +131,12 @@ The first beta audit now covers the original uncertain queue. Remaining follow-u
 5. If dates are missing but cadence is known, mark the record as verified but discovery-first.
 6. If the official page moved, update `url` and keep the old page in `previousUrl`.
 7. Regenerate `cloudflare/seeds/watch-seed.generated.sql` and sync it into D1 after review.
+## December 17, 2026 — student inventory reconciliation
+
+The catalog retains the previous watch IDs for New York FTTP, the January Akuna intake, KP software engineering, and MLH software engineering. FTTP London and Hong Kong have their own forms. The three Akuna postings replace the [expression of interest](https://akunacapital.com/careers/job/7986086/). Each links back to that route. Applicants must choose one season. Historical terms remain in the pre-review catalog at commit ce0ad2b.
+
+The canonical [Five Rings EU/UK posting](https://job-boards.greenhouse.io/fiveringsllc/jobs/5473153008) showed January 4, 2027 in both the rendered form and direct page. A referral copy showed January 18. Check again before publication. The [Claude Corps application](https://job-boards.greenhouse.io/claudecorps/jobs/4402649009) supersedes the January 31 estimate with February 28. The [hackNY form](https://apply.hackny.org/apply/fellow) supersedes older housing and fee information with pro bono work.
+
+Hold Bloomberg Academy Sydney for employer confirmation. The supplied XoSRY redirect required browser verification. July 5–9, graduation window, deadline and availability are unverified. Do not reuse the unrelated Bloomberg NextGen record. Explore HRT job 636 lists London, New York and Singapore. The student directory also mentions Mumbai. Confirm local forms and travel terms before sharing.
+
+Deutsche Bank FIC and Notion full stack are internship sources for research. Grok is a promotional campus role with a real application. These three stay in monitoringOnlySources. Keep automatic delivery off for new editions pending audience and source review. Confirm regional eligibility and distinguish a new source baseline from an opening before enabling delivery.

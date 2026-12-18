@@ -38,7 +38,7 @@ const sourceRows = [...opportunities, ...monitoringOnlySources]
       alertTrigger: plan.alertTrigger,
       changeSignals: plan.changeSignals,
       enabled: opportunity.monitoringEnabled !== false,
-      seededSample: readiness.alertable,
+      seededSample: readiness.alertable && opportunity.deliveryEnabled !== false,
       scheduleProfile: createScheduleProfile(opportunity),
       deliveryCatalog:
         opportunity.deliveryEnabled === false ? null : createDeliveryCatalogRow(opportunity, readiness),
@@ -446,6 +446,24 @@ function mapCuratedStatus(status) {
 }
 
 function applyVerifiedScheduleOverride(opportunity, inferredProfile) {
+  if (opportunity.editionReviewed) {
+    const domain = getHostname(opportunity.url);
+    const label = opportunity.name.replace(/ — /g, ' ');
+    return {
+      ...inferredProfile,
+      cycleFrequency: 'unknown',
+      expectedOpenMonths: [],
+      lastKnownOpenAt: null,
+      activeCheckIntervalHours: 24,
+      dormantCheckIntervalDays: 7,
+      sourceVolatility: 'moving_cycle_page',
+      discoveryQueries: [
+        createDiscoveryQuery('official_program_page', `site:${domain} ${label} application`, 'Check the reviewed edition and application status.'),
+        createDiscoveryQuery('deadline', `"${opportunity.organization}" ${label} deadline`, 'Verify edition-specific timing before changing status.'),
+      ],
+      scheduleNote: opportunity.sourceNote,
+    };
+  }
   if (opportunity.category === 'Applied AI Experience' && !verifiedScheduleOverrides.has(opportunity.id)) {
     return {
       ...inferredProfile,
