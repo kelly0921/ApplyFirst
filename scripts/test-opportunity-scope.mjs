@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { opportunities } from '../src/opportunities.js';
+import { opportunities, getVerificationState, monitoringOnlySources } from '../src/opportunities.js';
 import {
   getOpportunityDiscoveryScope,
   isCoreOpportunity,
@@ -46,6 +46,38 @@ for (const programId of [
 }
 
 const coreCount = opportunities.filter(isCoreOpportunity).length;
+const inventory = [...opportunities, ...monitoringOnlySources];
+const reviewedIds = [
+  '3percentclub-ai-architect-winter-2027',
+  'spar-ai-safety-spring-2027',
+  'clickhouse-goodwork-hackathon-2027',
+  'madrona-maternal-family-ai-challenge-2027',
+  'openai-foundation-fellowship-2027',
+];
+const [architect, spar, goodWork, challenge, foundation] = reviewedIds.map((id) => {
+  const record = opportunities.find((item) => item.id === id);
+  assert.ok(record, id);
+  assert.equal(inventory.filter((item) => item.id === id || item.url === record.url ||
+    item.applicationUrl === record.applicationUrl).length, 1, id);
+  assert.equal(record.category, 'Applied AI Experience');
+  assert.equal(record.deliveryEnabled, false);
+  return record;
+});
+assert.equal(architect.deadline, '');
+assert.match(architect.openDate, /priority.*January 10.*rolling.*space/i);
+assert.ok(isCoreOpportunity(spar));
+assert.match(spar.deadline, /AoE/);
+assert.equal(goodWork.timing, 'Rolling');
+assert.equal(goodWork.status, 'verifyManually');
+assert.equal(getVerificationState(goodWork), 'needsReview');
+assert.match(goodWork.deadline, /^February 5/);
+assert.equal(challenge.deadline, 'January 8, 2027');
+assert.equal(isCoreOpportunity(foundation), false);
+assert.deepEqual(foundation.classYears, []);
+assert.match(foundation.eligibilitySummary, /at least two years/i);
+const openWorks = opportunities.find((item) => item.id === 'openai-openworks');
+assert.ok(openWorks);
+assert.notEqual(openWorks.applicationUrl, foundation.applicationUrl);
 assert.ok(coreCount > 0 && coreCount < opportunities.length);
 
 console.log(`${coreCount} core programs and ${opportunities.length - coreCount} reference records classified.`);
