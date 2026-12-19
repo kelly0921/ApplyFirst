@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { confirmationKey, timingConfirmationKey } from './confirmed-watch.js';
+import { programNotice, timingDescription } from './notification-status.js';
+import { matchProgramToFocus } from '../workers/proactive-delivery.js';
 import './styles.css';
 import programsScreenshot from '../docs/assets/screenshots/applyfirst-programs-desktop.png';
 import programStatusMixScreenshot from '../docs/assets/screenshots/applyfirst-program-status-mix-desktop.png';
@@ -21,6 +24,7 @@ import {
   filterOptions,
   getMonitorSignal,
   getMonitoringReadiness,
+  canUseLiveTiming,
   getOpportunityTracks,
   getSourceUpdatePlan,
   getVerificationPriority,
@@ -196,18 +200,6 @@ function createAlertPrefsFromIntent(intent, basePrefs = defaultAlertPrefs) {
     classYear: intent.classYear ? inferClassYearPreference(intent.classYear) : basePrefs.classYear,
     roleTrack: inferredRoleTrack || basePrefs.roleTrack,
   };
-}
-
-function getDefaultClassYearForOpportunity(opportunity) {
-  if (opportunity.classYears.includes('Freshman')) {
-    return 'Freshman';
-  }
-
-  if (opportunity.classYears.includes('Sophomore')) {
-    return 'Sophomore';
-  }
-
-  return 'All class years';
 }
 
 function isPreferenceUnset(value) {
@@ -988,8 +980,12 @@ function App() {
   const [applicationAttemptsState, setApplicationAttemptsState] = useState('idle');
   const [applicationMutationState, setApplicationMutationState] = useState({});
   const [programWatchState, setProgramWatchState] = useState('idle');
+  const [emailStatus, setEmailStatus] = useState(null);
+  const [watchRevision, setWatchRevision] = useState(0);
+  const refreshWatches = () => setWatchRevision(value => value + 1);
   const [watchMutationState, setWatchMutationState] = useState({});
   const [watchIntentProgramIds, setWatchIntentProgramIds] = useState([]);
+  const [confirmedWatches, setConfirmedWatches] = useState({});
   const [lastSavedId, setLastSavedId] = useState(null);
   const [workspaceSyncState, setWorkspaceSyncState] = useState('idle');
   const [workspaceSyncError, setWorkspaceSyncError] = useState('');
@@ -1195,23 +1191,21 @@ function App() {
   const selectedOpportunity = sortedFiltered.find((item) => item.id === selectedId) ?? sortedFiltered[0] ?? null;
   const activeSavedIds = [...activeSavedIdSet];
   const savedOpportunities = opportunityRecords.filter((item) => activeSavedIdSet.has(item.id));
-  const watchIntentOpportunities = opportunityRecords.filter((item) => activeWatchIntentIdSet.has(item.id));
+  const watchIntentOpportunities = opportunityRecords.filter(item => activeWatchIntentIdSet.has(item.id))
+    .map(item => ({ ...item, notice: programNotice(item, emailStatus, true, confirmedWatches[item.id],
+      programEvidence[item.id], applicationAttemptsByProgram[item.id]) }));
   const alertPreviewMatches = useMemo(
     () =>
       opportunityRecords.filter((opportunity) => {
-        if (opportunity.deliveryEnabled === false) return false;
-        const tracks = getOpportunityTracks(opportunity);
-        const signal = getMonitorSignal(opportunity);
-
-        return (
-          (isPreferenceUnset(alertPrefs.classYear) ||
-            alertPrefs.classYear === 'all' ||
-            opportunity.classYears.includes(alertPrefs.classYear)) &&
-          (isPreferenceUnset(alertPrefs.roleTrack) || alertPrefs.roleTrack === 'all' || tracks.includes(alertPrefs.roleTrack)) &&
-          (isPreferenceUnset(alertPrefs.priority) || alertPrefs.priority === 'all' || signal.priority === alertPrefs.priority)
-        );
+        if (activeWatchIntentIdSet.has(opportunity.id) || opportunity.deliveryEnabled === false ||
+            opportunity.requiresConfirmation || emailStatus?.watchOnlyIds?.includes(opportunity.id)) return false;
+        return matchProgramToFocus(alertPrefs, {
+          classYears: opportunity.classYears,
+          roleTracks: getOpportunityTracks(opportunity),
+          priority: getMonitorSignal(opportunity).priority,
+        }).matches;
       }),
-    [alertPrefs, opportunityRecords],
+    [alertPrefs, opportunityRecords, activeWatchIntentIdSet, emailStatus],
   );
   const alertablePreviewCount = alertPreviewMatches.filter((item) => getMonitoringReadiness(item).alertable).length;
   const alertStrategy = useMemo(
@@ -1238,7 +1232,7 @@ function App() {
     focused:
       onboardingProgress.focused ||
       [alertPrefs.classYear, alertPrefs.roleTrack, alertPrefs.sendTiming].every(Boolean),
-    alerted: onboardingProgress.alerted || Boolean(betaAlertSetup),
+    alerted: emailStatus?.active === true,
     improved: onboardingProgress.improved || studentContributions.length > 0,
   };
   const onboardingComplete = ['focused', 'alerted', 'browsed', 'saved'].every((step) => guideProgress[step]);
@@ -1266,7 +1260,7 @@ function App() {
 
   const hydrateWorkspaceState = (state = {}) => {
     setSavedIds(normalizeStoredIds(state.savedIds));
-    setWatchIntentProgramIds(normalizeStoredIds(state.watchIntentProgramIds).slice(0, 10));
+    setWatchIntentProgramIds(normalizeStoredIds(state.watchIntentProgramIds));
     setAlertPrefs({
       ...defaultAlertPrefs,
       ...(state.alertPrefs && typeof state.alertPrefs === 'object' ? state.alertPrefs : {}),
@@ -1509,13 +1503,11 @@ function App() {
     workspaceSyncState,
   ]);
 
+  const canLoadWatches = !cleanCaptureMode && canSyncWorkspace &&
+    ['loaded', 'new', 'syncing', 'synced', 'syncError'].includes(workspaceSyncState);
   useEffect(() => {
-    if (
-      cleanCaptureMode ||
-      !canSyncWorkspace ||
-      !['loaded', 'synced'].includes(workspaceSyncState) ||
-      programWatchState !== 'idle'
-    ) {
+    if (!canLoadWatches) {
+      setEmailStatus(null);
       return;
     }
 
@@ -1527,14 +1519,15 @@ function App() {
       .then((payload) => {
         if (cancelled) return;
         const watches = Array.isArray(payload.watches) ? payload.watches : [];
-        if (watches.length) {
-          setWatchIntentProgramIds(watches.filter((watch) => watch.isWatching).map((watch) => watch.programId).slice(0, 50));
-        }
+        setEmailStatus(payload.emailStatus ?? null);
+        setConfirmedWatches(Object.fromEntries(watches.map(watch => [watch.programId, watch.confirmed])));
+        setWatchIntentProgramIds(watches.filter(watch => watch.isWatching).map(watch => watch.programId));
         setProgramWatchState('loaded');
       })
       .catch((error) => {
         if (!cancelled) {
           logClientIssue('program_watches_load', error, { view: activeView });
+          setEmailStatus(null);
           setProgramWatchState('unavailable');
         }
       });
@@ -1542,7 +1535,13 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeAccessCode, activeWatchEndpoint, canSyncWorkspace, cleanCaptureMode, programWatchState, workspaceSyncState]);
+  }, [activeAccessCode, activeWatchEndpoint, canLoadWatches, watchRevision]);
+
+  useEffect(() => {
+    if (!canLoadWatches) return;
+    window.addEventListener('focus', refreshWatches);
+    return () => window.removeEventListener('focus', refreshWatches);
+  }, [canLoadWatches]);
 
   useEffect(() => {
     if (cleanCaptureMode || !canSyncWorkspace || !['loaded', 'new', 'synced'].includes(workspaceSyncState)) {
@@ -1698,13 +1697,16 @@ function App() {
       savedAt: new Date().toISOString(),
     });
     markOnboardingStep('focused');
-    markOnboardingStep('alerted');
+    refreshWatches();
     trackProductEvent('focus_saved', {
       context: { view: 'my_focus', source: 'alert_setup' },
     });
-    trackProductEvent('alerts_enabled', {
-      context: { view: 'my_focus', source: setup.contactMethod || 'email' },
-    });
+    if (setup.activated) {
+      markOnboardingStep('alerted');
+      trackProductEvent('alerts_enabled', {
+        context: { view: 'my_focus', source: setup.contactMethod || 'email' },
+      });
+    }
   };
 
   const saveBetaOutcome = (outcome) => {
@@ -1827,11 +1829,24 @@ function App() {
 
   const setOpportunityWatching = async (id, watching) => {
     const opportunity = opportunityRecords.find((item) => item.id === id);
-    const previousIds = watchIntentProgramIds;
+    const eligibilityKey = watching && opportunity
+      ? confirmationKey(id) || (canUseLiveTiming(opportunity) || emailStatus?.watchOnlyIds?.includes(id)
+        ? timingConfirmationKey(id) : '') : '';
+    if (eligibilityKey) {
+      if (!canSyncWorkspace) {
+        window.alert('Sign in with your access code to confirm eligibility and watch this program.');
+        return false;
+      }
+      const terms = [opportunity.name, opportunity.eligibilitySummary, opportunity.location,
+        opportunity.programDuration, opportunity.weeklyCommitment].filter(Boolean).join('\n\n');
+      if (!window.confirm(terms + '\n\nSelect OK to confirm you meet these requirements and want email alerts for this program. You also need an active email setup.')) return false;
+    }
+    if (programWatchState === 'loading' || watchMutationState[id] === 'saving') return false;
+    const wasWatching = activeWatchIntentIdSet.has(id);
 
     setWatchIntentProgramIds((currentIds) => (
       watching
-        ? [id, ...currentIds.filter((programId) => programId !== id)].slice(0, 50)
+        ? [id, ...currentIds.filter((programId) => programId !== id)]
         : currentIds.filter((programId) => programId !== id)
     ));
     setWatchMutationState((current) => ({ ...current, [id]: 'saving' }));
@@ -1839,18 +1854,22 @@ function App() {
     if (canSyncWorkspace && opportunity) {
       try {
         await saveProgramWatch(getWorkerBaseUrl(activeWatchEndpoint), {
+          eligibilityKey,
           accessCode: activeAccessCode,
           programId: id,
           programName: opportunity.name,
           organization: opportunity.organization,
           officialUrl: opportunity.applicationUrl || opportunity.url,
-          readiness: getMonitoringReadiness(opportunity).label,
+          readiness: getMonitoringReadiness(opportunity).status,
           watching,
         });
         setWatchMutationState((current) => ({ ...current, [id]: 'saved' }));
+        setConfirmedWatches(current => ({ ...current, [id]: Boolean(eligibilityKey) }));
       } catch (error) {
         logClientIssue('program_watch_save', error, { programId: id, view: 'programs' });
-        setWatchIntentProgramIds(previousIds);
+        setWatchIntentProgramIds(ids => wasWatching
+          ? [...new Set([...ids, id])]
+          : ids.filter(programId => programId !== id));
         setWatchMutationState((current) => ({ ...current, [id]: 'error' }));
         return false;
       }
@@ -1865,35 +1884,15 @@ function App() {
     return true;
   };
 
-  const startAlertsForOpportunity = (id) => {
-    const opportunity = opportunityRecords.find((item) => item.id === id);
-
-    if (!opportunity) {
-      setActiveView('alerts');
-      return;
-    }
-
-    setSelectedId(id);
-    markOnboardingStep('browsed');
-    markOnboardingStep('focused');
-
-    setOpportunityWatching(id, true);
-    setAlertPrefs((currentPrefs) => {
-      const tracks = getOpportunityTracks(opportunity);
-
-      return {
-        ...currentPrefs,
-        classYear: isPreferenceUnset(currentPrefs.classYear)
-          ? getDefaultClassYearForOpportunity(opportunity)
-          : currentPrefs.classYear,
-        roleTrack: isPreferenceUnset(currentPrefs.roleTrack) ? tracks[0] : currentPrefs.roleTrack,
-        sendTiming: isPreferenceUnset(currentPrefs.sendTiming) ? 'openAndDeadline' : currentPrefs.sendTiming,
-      };
-    });
+  const openEmailSettings = () => {
     setActiveView('alerts');
-    window.setTimeout(() => {
-      document.getElementById('watch-plan')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 0);
+    window.requestAnimationFrame(() => {
+      if ([alertPrefs.classYear, alertPrefs.roleTrack, alertPrefs.sendTiming].every(Boolean)) {
+        document.getElementById('watch-plan')?.scrollIntoView({ block: 'start' });
+      } else {
+        window.scrollTo(0, 0);
+      }
+    });
   };
 
   const markOpportunityApplied = async (id, { allowDuplicate = false } = {}) => {
@@ -2234,10 +2233,13 @@ function App() {
               <div>
                 <span>My Focus</span>
                 <h1 className="page-hero-title">Set Your Focus Once.</h1>
-                <p>ApplyFirst monitors matching programs for you. Priority Watches are optional for the programs you care about most.</p>
+                <p>My Focus recommends matching programs. Watch a program to follow its updates even when your interests change.</p>
               </div>
             </section>
             <AlertSetupPanel
+              emailStatus={emailStatus}
+              checkingEmail={programWatchState === 'loading'}
+              onRetry={refreshWatches}
               alertPrefs={alertPrefs}
               setAlertPrefs={setAlertPrefs}
               onFocusChange={() => markOnboardingStep('focused')}
@@ -2353,7 +2355,7 @@ function App() {
                 progress={guideProgress}
                 savedCount={activeSavedIds.length}
                 onBrowse={browseProgramsFromGuide}
-                onFocusSetup={() => setActiveView('alerts')}
+                onFocusSetup={openEmailSettings}
                 onDismiss={() => markOnboardingStep('dismissed')}
               />
             ) : null}
@@ -2435,10 +2437,14 @@ function App() {
 
               <aside className="opportunity-detail-column" aria-label="Selected program details">
                 <OpportunityDetail
+                  emailStatus={emailStatus}
+                  onEmailSettings={openEmailSettings}
                   opportunity={selectedOpportunity}
                   saved={selectedOpportunity ? savedIds.includes(selectedOpportunity.id) : false}
                   watched={selectedOpportunity ? activeWatchIntentIdSet.has(selectedOpportunity.id) : false}
-                  watchMutationState={selectedOpportunity ? watchMutationState[selectedOpportunity.id] : ''}
+                  confirmed={confirmedWatches[selectedOpportunity?.id]}
+                  onConfirm={() => setOpportunityWatching(selectedOpportunity.id, true)}
+                  watchMutationState={programWatchState === 'loading' ? 'loading' : watchMutationState[selectedOpportunity?.id]}
                   onSave={() => selectedOpportunity && toggleSaved(selectedOpportunity.id)}
                   onToggleWatch={() => selectedOpportunity && setOpportunityWatching(
                     selectedOpportunity.id,
@@ -6130,6 +6136,7 @@ function VerificationQueuePanel({ queueItems, onSelect }) {
 }
 
 function AlertSetupPanel({
+  emailStatus, checkingEmail, onRetry,
   alertPrefs,
   setAlertPrefs,
   onFocusChange,
@@ -6210,6 +6217,9 @@ function AlertSetupPanel({
         </div>
       </section>
       <BetaAlertSystem
+        emailStatus={emailStatus}
+        checkingEmail={checkingEmail}
+        onRetry={onRetry}
         alertPrefs={alertPrefs}
         alertStrategy={alertStrategy}
         matches={alertMatches}
@@ -6227,6 +6237,7 @@ function AlertSetupPanel({
 }
 
 function BetaAlertSystem({
+  emailStatus, checkingEmail, onRetry,
   alertPrefs,
   alertStrategy,
   matches,
@@ -6272,7 +6283,7 @@ function BetaAlertSystem({
     .map((field) => field.label);
   const hasIncompleteSetup = missingSetupFields.length > 0;
   const hasPreviewFocus = ![alertPrefs.classYear, alertPrefs.roleTrack].some(isPreferenceUnset);
-  const hasEmail = Boolean(email.trim());
+  const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
   const hasName = Boolean(firstName.trim() && lastName.trim());
   const hasPhone = Boolean(phoneNumber.trim());
   const hasContact = effectiveContactMethod === 'phone' ? hasPhone : hasEmail;
@@ -6280,13 +6291,14 @@ function BetaAlertSystem({
     missingSetupFields.length > 1
       ? `${missingSetupFields.slice(0, -1).join(', ')} and ${missingSetupFields.at(-1)}`
       : missingSetupFields[0];
-  const alertReadyMatches = matches.filter((item) => getMonitoringReadiness(item).alertable);
+  const alertReadyMatches = matches.filter(item => emailStatus
+    ? emailStatus.readyIds.includes(item.id) : getMonitoringReadiness(item).alertable);
   const coveredMatches = uniqueOpportunitiesById(matches);
   const coveredPreview = [...coveredMatches]
-    .sort((a, b) => Number(getMonitoringReadiness(b).alertable) - Number(getMonitoringReadiness(a).alertable))
+    .map(program => ({ ...program, ready: alertReadyMatches.includes(program) }))
+    .sort((a, b) => Number(b.ready) - Number(a.ready))
     .slice(0, 3);
   const watchedPrograms = uniqueOpportunitiesById(watchIntentOpportunities);
-  const watchedPreview = watchedPrograms.slice(0, 3);
   const matchingNeedsSourceCheck = Math.max(coveredMatches.length - alertReadyMatches.length, 0);
   const currentWatchSetup = {
     classYear: alertPrefs.classYear,
@@ -6302,40 +6314,39 @@ function BetaAlertSystem({
   };
   const hasUnsavedWatchSetupChanges =
     Boolean(betaAlertSetup) && !watchSetupMatches(betaAlertSetup, currentWatchSetup);
-  const isSavedWatchSetupCurrent = Boolean(betaAlertSetup) && !hasUnsavedWatchSetupChanges;
+  const isSavedWatchSetupCurrent = Boolean(emailStatus?.active && betaAlertSetup) &&
+    emailStatus.sendTiming === alertPrefs.sendTiming && !hasUnsavedWatchSetupChanges;
   const savedSetupHasIdentity = Boolean(betaAlertSetup?.firstName && betaAlertSetup?.lastName);
   const shouldCollectIdentity = !isSavedWatchSetupCurrent || savedSetupHasIdentity;
   const needsTurnstile = Boolean(captureEndpoint && email.trim() && !turnstileToken);
-  const setupActionMessage = hasIncompleteSetup
+  const setupActionMessage = !watchEndpoint ? 'Email activation is unavailable in this preview.'
+    : checkingEmail ? 'Checking your email settings…'
+    : hasIncompleteSetup
     ? `Choose ${missingSetupSummary} first.`
       : !hasName
         ? 'Add your first and last name.'
       : !hasContact
       ? effectiveContactMethod === 'phone'
         ? 'Add a phone number to receive text alerts.'
-        : 'Add an email to receive opening alerts.'
+        : 'Enter a valid email address.'
       : needsTurnstile
         ? 'Complete the verification before starting alerts.'
-      : isSavedWatchSetupCurrent
-        ? ''
-        : betaAlertSetup
-          ? ''
-          : '';
+      : '';
   const setupButtonLabel =
     submitState === 'submitting'
       ? 'Saving...'
       : isSavedWatchSetupCurrent
-        ? 'Matching Alerts Active'
-        : betaAlertSetup
-          ? 'Update Matching Alerts'
-          : 'Start Alerts For My Matches';
+        ? 'Email alerts on'
+        : emailStatus?.active
+          ? 'Update email alerts'
+          : 'Activate email alerts';
   const setupButtonClassName = isSavedWatchSetupCurrent
     ? 'is-saved'
     : betaAlertSetup && hasUnsavedWatchSetupChanges
       ? 'is-dirty'
       : '';
   const setupButtonDisabled =
-    hasIncompleteSetup || !hasName || !hasContact || needsTurnstile || submitState === 'submitting' || isSavedWatchSetupCurrent;
+    !watchEndpoint || checkingEmail || hasIncompleteSetup || !hasName || !hasContact || needsTurnstile || submitState === 'submitting' || isSavedWatchSetupCurrent;
   const shouldShowSetupStatus = setupButtonDisabled && !isSavedWatchSetupCurrent;
 
   const createSetupPayload = (captureStatus) => ({
@@ -6375,7 +6386,7 @@ function BetaAlertSystem({
     const preferenceSummary = `${payload.classYear} / ${payload.roleTrack} / ${prioritySummary} / ${sendTimingLabels[payload.sendTiming] ?? payload.sendTiming}`;
     const watchedProgramNames = payload.watchedPrograms.map((program) => program.name).filter(Boolean);
     const notificationConsentText =
-      'I agree to receive ApplyFirst beta alerts for source-confirmed programs that match My Focus. Priority Watches receive extra attention. I can unsubscribe or opt out.';
+      'I agree to receive ApplyFirst recommendations based on My Focus and alerts for programs I explicitly watch, including those outside my interests. I can unsubscribe at any time.';
 
     if (hasRemoteEndpoint) {
       if (captureEndpoint && payload.email && !turnstileToken) {
@@ -6387,7 +6398,7 @@ function BetaAlertSystem({
       try {
         let watchSaved = false;
         if (watchEndpoint) {
-          await postJson(watchEndpoint, {
+          const activation = await postJson(watchEndpoint, {
             accessCode,
             source: 'applyfirst-watch-request',
             email: payload.email,
@@ -6412,6 +6423,7 @@ function BetaAlertSystem({
             watchedPrograms: payload.watchedPrograms,
             requestedAt: new Date().toISOString(),
           });
+          if (activation?.status !== 'active' || !activation.workspaceLinked) throw new Error('Email activation was not confirmed.');
           watchSaved = true;
         }
 
@@ -6440,7 +6452,7 @@ function BetaAlertSystem({
         }
 
         setTurnstileResetKey((current) => current + 1);
-        onSave(createSetupPayload(watchEndpoint ? 'Opening Alerts Submitted' : 'Email Alerts Submitted'));
+        onSave({ ...createSetupPayload('Email setup submitted'), activated: watchSaved });
         setSubmitState('submitted');
         return;
       } catch (error) {
@@ -6460,10 +6472,10 @@ function BetaAlertSystem({
       <div className="watch-plan-header">
         <div className="beta-alert-copy">
           <span>Step 2</span>
-          <h3>Choose Alert Delivery</h3>
+          <h3>Set up email alerts</h3>
           <p>
             {hasPreviewFocus
-              ? 'Receive reviewed alerts for programs that match your focus.'
+              ? 'Your timing applies to both Watch alerts and My Focus. Recommendations may arrive in a digest.'
               : 'Finish your focus fields first, then add contact info.'}
           </p>
         </div>
@@ -6533,7 +6545,7 @@ function BetaAlertSystem({
           </label>
         ) : (
           <label>
-            <span>Email For Opening Alerts</span>
+            <span>Alert email address</span>
             <input
               type="email"
               value={email}
@@ -6543,7 +6555,7 @@ function BetaAlertSystem({
           </label>
         )}
         <p className="beta-alert-consent">
-          By starting alerts, you agree to receive ApplyFirst email alerts. Unsubscribe anytime.
+          By activating email, you agree to My Focus recommendations and alerts for programs you watch, including those outside your interests. Unsubscribe anytime.
         </p>
         <button
           className={setupButtonClassName}
@@ -6554,7 +6566,7 @@ function BetaAlertSystem({
         >
           {setupButtonLabel}
         </button>
-        {captureEndpoint && email.trim() ? (
+        {captureEndpoint && email.trim() && !isSavedWatchSetupCurrent ? (
           <TurnstileVerification action="waitlist" onTokenChange={setTurnstileToken} resetKey={turnstileResetKey} />
         ) : null}
         {submitState === 'submissionError' ? (
@@ -6562,13 +6574,14 @@ function BetaAlertSystem({
         ) : null}
       </div>
 
-      {betaAlertSetup ? <WatchSetupReceipt setup={betaAlertSetup} /> : null}
+      <WatchSetupReceipt emailStatus={emailStatus} checking={checkingEmail}
+        dirty={hasUnsavedWatchSetupChanges} onRetry={watchEndpoint ? onRetry : null} />
 
       <section className="alert-preview-panel" aria-label="Alert coverage preview">
         <aside className="alert-preview-sidebar">
           <span>Step 3</span>
           <strong>Preview Your Coverage</strong>
-          <p>Matches are covered automatically. Add Priority Watches only for programs you care about most.</p>
+          <p>Watch alerts follow your selections. Unwatched programs can still appear in My Focus if they match your preferences.</p>
           <dl className="alert-preview-stats" aria-label="Alert coverage summary">
             <div>
               <dt>Matches</dt>
@@ -6579,8 +6592,8 @@ function BetaAlertSystem({
               <dd>{hasPreviewFocus ? alertReadyMatches.length : 'Pending'}</dd>
             </div>
             <div>
-              <dt>Priority</dt>
-              <dd>{hasPreviewFocus ? watchedPrograms.length : 'Pending'}</dd>
+              <dt>Watching</dt>
+              <dd>{watchedPrograms.length}</dd>
             </div>
           </dl>
         </aside>
@@ -6588,8 +6601,7 @@ function BetaAlertSystem({
           <BetaAlertFeed
             coveredPrograms={coveredPreview}
             coveredProgramCount={coveredMatches.length}
-            watchedPrograms={watchedPreview}
-            hasSavedSetup={Boolean(betaAlertSetup)}
+            watchedPrograms={watchedPrograms}
             hasPreviewFocus={hasPreviewFocus}
           />
         </div>
@@ -6598,16 +6610,18 @@ function BetaAlertSystem({
   );
 }
 
-function WatchSetupReceipt({ setup }) {
-  const contactLabel = setup.contactMethod === 'phone' ? 'Text Alerts' : 'Email Alerts';
-  const savedDate = setup.savedAt ? formatDateTime(setup.savedAt) : 'Saved';
-
+function WatchSetupReceipt({ emailStatus, checking, dirty, onRetry }) {
   return (
-    <section className="watch-setup-receipt" aria-label="Saved alert setup receipt">
+    <section className="watch-setup-receipt" data-active={Boolean(emailStatus?.active && !checking)} aria-label="Email delivery status" role="status">
       <div>
-        <span>Matching Alerts</span>
-        <strong>{setup.captureStatus ?? 'Alert Setup Saved'}</strong>
-        <p>{contactLabel} / {savedDate}</p>
+        <strong>{checking ? 'Checking email settings…' : !emailStatus ? 'Email status unverified'
+          : emailStatus.active ? 'Email alerts on' : 'Email alerts off'}</strong>
+        {!checking && emailStatus?.active && <p>
+          Your current settings cover {timingDescription(emailStatus.sendTiming)}.
+          {dirty ? ' Save your changes to update delivery.' : ' Emails depend on verification, eligibility and frequency limits.'}
+        </p>}
+        {!checking && emailStatus && !emailStatus.active && <p>Saving or watching a program does not activate email.</p>}
+        {!checking && !emailStatus && onRetry && <button type="button" onClick={onRetry}>Check again</button>}
       </div>
     </section>
   );
@@ -6627,7 +6641,6 @@ function watchSetupMatches(savedSetup, currentSetup) {
 
 function normalizeWatchSetupForComparison(setup = {}) {
   const contactMethod = setup.contactMethod || 'email';
-  const watchedProgramIds = [...new Set(setup.watchedProgramIds ?? [])].filter(Boolean).sort();
 
   return {
     classYear: setup.classYear || '',
@@ -6641,27 +6654,25 @@ function normalizeWatchSetupForComparison(setup = {}) {
       contactMethod === 'phone'
         ? String(setup.phoneNumber ?? '').trim()
         : String(setup.email ?? '').trim().toLowerCase(),
-    watchedProgramIds,
   };
 }
 
-function BetaAlertFeed({ coveredPrograms, coveredProgramCount, watchedPrograms, hasSavedSetup, hasPreviewFocus }) {
+function BetaAlertFeed({ coveredPrograms, coveredProgramCount, watchedPrograms, hasPreviewFocus }) {
+  const [showAllWatches, setShowAllWatches] = useState(false);
   const coveredItems = coveredPrograms.slice(0, 3).map((program) => {
-    const readiness = getMonitoringReadiness(program);
-
     return {
       id: program.id,
       name: program.name,
       organization: program.organization,
-      status: readiness.alertable ? 'Source-Ready' : 'Source Check',
+      status: program.ready ? 'Source-ready' : 'Monitoring only',
       timing: program.openDate,
     };
   });
-  const priorityItems = watchedPrograms.slice(0, 3).map((program) => ({
+  const priorityItems = (showAllWatches ? watchedPrograms : watchedPrograms.slice(0, 3)).map((program) => ({
     id: program.id,
     name: program.name,
     organization: program.organization,
-    status: hasSavedSetup ? 'Priority' : 'Selected',
+    status: program.notice.label,
     timing: program.openDate,
   }));
 
@@ -6698,9 +6709,9 @@ function BetaAlertFeed({ coveredPrograms, coveredProgramCount, watchedPrograms, 
               </p>
             )}
           </section>
-          <section className="alert-program-section suggested" aria-label="Priority Watches">
+          <section className="alert-program-section suggested" aria-label="Watching">
             <div className="alert-program-section-heading">
-              <span>Priority Watches</span>
+              <span>Watching</span>
               <strong>{priorityItems.length ? `${watchedPrograms.length} ${watchedPrograms.length === 1 ? 'Program' : 'Programs'}` : 'Optional'}</strong>
             </div>
             {priorityItems.length ? (
@@ -6717,7 +6728,13 @@ function BetaAlertFeed({ coveredPrograms, coveredProgramCount, watchedPrograms, 
                 ))}
               </div>
             ) : (
-              <p className="beta-alert-feed-empty">Watch a program from the library when you want it prioritized beyond My Focus.</p>
+              <p className="beta-alert-feed-empty">Choose Watch in Programs to follow updates separately from My Focus.</p>
+            )}
+            {watchedPrograms.length > 3 && (
+              <button className="detail-feedback-link" type="button" aria-expanded={showAllWatches}
+                onClick={() => setShowAllWatches(value => !value)}>
+                {showAllWatches ? 'Show fewer' : 'Show all watched programs'}
+              </button>
             )}
           </section>
         </div>
@@ -7546,7 +7563,11 @@ function OpportunityRecord({ opportunity, selected, saved, progress, onSelect, o
 }
 
 function OpportunityDetail({
+  emailStatus,
+  onEmailSettings,
   opportunity,
+  confirmed,
+  onConfirm,
   saved,
   watched,
   watchMutationState,
@@ -7576,6 +7597,7 @@ function OpportunityDetail({
     );
   }
 
+  const notice = programNotice(opportunity, emailStatus, watched, confirmed, programEvidence, applicationAttempts);
   const tracks = getOpportunityTracks(opportunity);
   const monitorSignal = getMonitorSignal(opportunity);
   const verificationState = getVerificationState(opportunity);
@@ -7651,7 +7673,7 @@ function OpportunityDetail({
           type="button"
           onClick={onSave}
           aria-label={saved ? 'Remove from saved programs' : 'Save program'}
-          title={saved ? 'Remove from saved programs' : 'Save program'}
+          title={saved ? 'Remove bookmark without changing alerts' : 'Bookmark without changing alerts'}
         >
           <BookmarkIcon filled={saved} />
           {saved ? 'Saved' : 'Save'}
@@ -7661,13 +7683,30 @@ function OpportunityDetail({
           type="button"
           onClick={onToggleWatch}
           aria-pressed={watched}
-          aria-label={watched ? 'Remove priority watch' : 'Add priority watch'}
-          title={watched ? 'Remove from priority alerts' : 'Prioritize this program for opening alerts'}
-          disabled={watchMutationState === 'saving'}
+          aria-label={watched ? 'Watching — stop watching' : 'Watch program'}
+          title={watched ? 'Stop Watch alerts. Matching Focus recommendations can still appear.' : 'Watch independently of My Focus'}
+          disabled={['saving', 'loading'].includes(watchMutationState)}
         >
           {watchMutationState === 'saving' ? 'Saving...' : watched ? 'Watching' : 'Watch'}
         </button>
       </div>
+      <section className="program-email-note" role="status" aria-label="Program email status">
+        {['loading', 'saving'].includes(watchMutationState) ? (
+          <span>{watchMutationState === 'loading' ? 'Checking alerts…' : 'Updating Watch…'}</span>
+        ) : (
+          <>
+            <div>
+              <strong>{notice.label}</strong>
+              <p>{justSaved ? 'Bookmark saved. Your alerts are unchanged. ' : ''}{notice.text}</p>
+              {!saved && !watched && <p>Save adds a bookmark. Watch follows program updates.</p>}
+            </div>
+            {notice.action === 'confirm' ? <button type="button" onClick={onConfirm}>Confirm eligibility</button>
+              : notice.action && <button type="button" onClick={onEmailSettings}>
+                {notice.action === 'activate' ? 'Set up email' : 'Email settings'}
+              </button>}
+          </>
+        )}
+      </section>
       {watchMutationState === 'error' ? (
         <p className="detail-action-error" role="alert">
           Watch status was not saved. Please try again.
@@ -7678,16 +7717,6 @@ function OpportunityDetail({
           <strong>{verificationState === 'watchOnly' ? 'Dates Not Confirmed' : 'Details Need Confirmation'}</strong>
           <span>{compactSourceNote}</span>
         </div>
-      ) : null}
-      {justSaved ? (
-        <section className="save-next-step" aria-label="Saved program next step">
-          <div>
-            <span>Saved</span>
-            <strong>{watched ? 'Saved and Watching' : 'Saved to Your Library'}</strong>
-            <p>{watched ? 'ApplyFirst will prioritize this program for alerts.' : 'Your Focus still covers matching programs. Watch this one to prioritize it.'}</p>
-          </div>
-          {!watched ? <button type="button" onClick={onToggleWatch}>Prioritize</button> : null}
-        </section>
       ) : null}
       <ProgramSummaryBar details={programHighlights} />
       <section className="detail-overview-section" aria-label="Program description">

@@ -1062,6 +1062,46 @@ const watchedPriorityRun = await runProactiveDelivery(
 assert.equal(watchedPriorityRun.results[0].deliveryFormat, 'immediate');
 assert.equal(watchedPriorityRun.results[0].entrySource, 'watched_program_alert');
 
+const routeFixture = {
+  subscribedAt: new Date(now - 4 * 86400000).toISOString(),
+  statusChangedAt: new Date(now - 3600000).toISOString(),
+  watchStartedAt: new Date(now - 2 * 86400000).toISOString(),
+};
+const previewRoute = (env, options = {}) => runProactiveDelivery(env, {
+  dryRun: true, force: true, ...options,
+});
+const independent = createFocusDeliveryEnv({ ...routeFixture, watched: true });
+independent.__testRecipient.roleTrack = 'Finance';
+independent.__testRecipient.priority = 'foundation';
+assert.equal((await previewRoute(independent)).results[0].entrySource, 'watched_program_alert');
+assert.equal((await previewRoute(independent, { onboardingOnly: true })).eligibleRecipients, 0);
+independent.PROACTIVE_ONBOARDING_START_AT = '2020-01-01';
+independent.PROACTIVE_DELIVERY_ENABLED = 'true';
+assert.equal((await previewRoute(independent, { scheduled: true })).results[0].entrySource, 'watched_program_alert');
+independent.__testRecipient.classYear = 'Senior';
+assert.equal((await previewRoute(independent)).eligibleRecipients, 0, 'Watch must respect class-year conflicts');
+
+const bothRoutes = createFocusDeliveryEnv({ ...routeFixture, watched: true });
+assert.equal((await previewRoute(bothRoutes, { onboardingOnly: true })).eligibleRecipients, 0);
+const bothPreview = await previewRoute(bothRoutes);
+assert.equal(bothPreview.results.length, 1);
+assert.equal(bothPreview.results[0].items.length, 1);
+assert.equal(bothPreview.results[0].entrySource, 'watched_program_alert');
+const focusOnly = createFocusDeliveryEnv(routeFixture);
+assert.equal((await previewRoute(focusOnly)).results[0].entrySource, 'action_roundup');
+focusOnly.__testRecipient.priority = 'foundation';
+assert.equal((await previewRoute(focusOnly)).eligibleRecipients, 0);
+focusOnly.__testRecipient.priority = 'all';
+focusOnly.__testRecipient.roleTrack = 'Finance';
+assert.equal((await previewRoute(focusOnly)).eligibleRecipients, 0);
+
+const watchPrep = createFocusDeliveryEnv({
+  ...routeFixture, watched: true, status: 'opening_soon', sendTiming: 'prepOpenDeadline',
+});
+assert.equal((await previewRoute(watchPrep)).results[0].entrySource, 'watched_program_alert');
+watchPrep.__testRecipient.sendTiming = 'openOnly';
+assert.equal((await previewRoute(watchPrep)).eligibleRecipients, 0);
+
 const existingOpenWatchRun = await runProactiveDelivery(
   createFocusDeliveryEnv({
     subscribedAt: new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString(),
@@ -1225,6 +1265,22 @@ deadlineReminderEnv.__testProgram.curatedDeadline = deadlineReminderEnv.__testPr
 deadlineReminderEnv.__testProgram.curatedStatusReviewedAt = new Date(now).toISOString();
 deadlineReminderEnv.__testProgram.statusEvidenceType = 'curated_audit';
 deadlineReminderEnv.__testProgram.statusEvidenceAt = new Date(now).toISOString();
+const watchedReminder = createFocusDeliveryEnv({
+  ...routeFixture, watched: true, sendTiming: 'openAndDeadline',
+  statusChangedAt: new Date(now - 10 * 86400000).toISOString(),
+});
+Object.assign(watchedReminder.__testProgram, {
+  deadline: deadlineReminderEnv.__testProgram.deadline,
+  curatedDeadline: deadlineReminderEnv.__testProgram.deadline,
+  curatedStatus: 'open', curatedStatusReviewedAt: new Date(now).toISOString(),
+  statusEvidenceType: 'curated_audit', statusEvidenceAt: new Date(now).toISOString(),
+});
+watchedReminder.__testRecipient.roleTrack = 'Finance';
+const reminderPreview = await previewRoute(watchedReminder);
+assert.equal(reminderPreview.results[0].entrySource, 'watched_program_alert');
+assert.equal(reminderPreview.results[0].items[0].deliveryIntent, 'deadline_soon');
+watchedReminder.__testRecipient.sendTiming = 'openOnly';
+assert.equal((await previewRoute(watchedReminder)).eligibleRecipients, 0);
 const deadlineReminderRun = await runProactiveDelivery(
   deadlineReminderEnv,
   { dryRun: false, force: true, watchRequestId: 'focus-request-1' },

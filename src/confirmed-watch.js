@@ -1,0 +1,54 @@
+// These intakes have requirements a Focus profile cannot establish. Change
+// the confirmation version when requirements change. Times are exclusive
+// delivery stops, not advertised deadlines. For date-only deadlines stop
+// at the start of that UTC date. Rolling intake still requires live evidence.
+const stops = new Map([
+  ['seo-tech-developer-first-year-academy', '2027-02-07'],
+  ['mlt-ascend-career-accelerator-2027', '2027-01-05T05:00Z'],
+  ['openai-openworks', null],
+  ['3percentclub-ai-architect-winter-2027', '2027-01-25'],
+  ['spar-ai-safety-spring-2027', '2027-01-14T12:00Z'],
+  ['madrona-maternal-family-ai-challenge-2027', '2027-01-08'],
+  ['openai-foundation-fellowship-2027', '2027-01-07T08:00Z'],
+  ['jane-street-fttp-watch', '2027-02-01T05:00Z'],
+  ['jane-street-fttp-2027-hkg', '2027-01-31T16:00Z'],
+  ['jane-street-fttp-2027-ldn', '2027-01-04T00:00Z'],
+  ['jane-street-bridge-watch', '2027-01-04T00:00Z'],
+  ['jane-street-insight-watch', '2027-01-04T00:00Z'],
+  ['five-rings-qt-connect-2027-eu-uk', '2027-01-04'],
+  ['five-rings-qt-connect-2027-us', '2027-01-04'],
+  ['lfx-cncf-mentorship', '2027-02-16'],
+  ['kleiner-perkins-physical-ai-2027', '2027-02-01T08:00Z'],
+  ['kleiner-perkins-fellows', '2027-02-01T08:00Z'],
+  ['break-through-tech-ai-program', '2027-03-02T08:00Z'],
+]);
+
+export function confirmationKey(id) {
+  return stops.has(id) ? id + '/2027-v1' : '';
+}
+
+export function timingConfirmationKey(id) {
+  return id + '/timing-2027-v1';
+}
+
+export function intakeAcceptsAlerts(id, now = Date.now()) {
+  const stop = stops.get(id);
+  return !stop || new Date(now).getTime() < Date.parse(stop);
+}
+
+export function allowsProgramEmail(program, recipient, relationship, copyState, now) {
+  const key = program.deliveryRoute === 'watch_only'
+    ? timingConfirmationKey(program.programId) : confirmationKey(program.programId);
+  if (!key) return true;
+  const year = recipient.classYear?.trim().toLowerCase();
+  const years = program.classYears.map(value => value.toLowerCase());
+  if (years.length && !years.includes('all class years') && year &&
+      !['all', 'all class years'].includes(year) && !years.includes(year)) return false;
+  return Boolean(
+    recipient.workspaceId && recipient.consentAt && ['email', 'both'].includes(recipient.contactMethod) &&
+    relationship.isWatching && relationship.confirmationKey === key &&
+    program.verified && program.confidence === 'high' && copyState.currentStatusVerified &&
+    ['open', 'deadline'].includes(program.status) &&
+    intakeAcceptsAlerts(program.programId, now)
+  );
+}

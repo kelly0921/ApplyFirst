@@ -10,6 +10,28 @@ import {
 } from '../workers/source-adapters.js';
 import { classifySourceText } from '../workers/applyfirst-watch-worker.js';
 
+const sharedSeo = 'Submit your application from January 12, 2027 – March 1, 2027. Apply now. ' +
+  'SEO Tech Developer First-Year Academy is a separate program. Apply today. ' +
+  'Applications are open from December 14, 2026 - February 7, 2027.';
+const checkIntake = (program_id, text, date = '2026-12-19', url = '') =>
+  classifySourceText(text, { program_id, url }, new Date(date + 'T12:00Z'));
+const coreWindow = checkIntake('seo-tech-developer-core', sharedSeo);
+assert.equal(coreWindow.suggestedStatus, 'expectedSoon');
+assert.equal(coreWindow.detectedSignal, 'January 12, 2027');
+assert.equal(checkIntake('seo-tech-developer-core', sharedSeo, '2027-01-12').reviewDecision, 'Manual Review');
+assert.equal(checkIntake('seo-tech-developer-core', sharedSeo, '2027-03-02').result, 'Deadline passed');
+const academyWindow = checkIntake('seo-tech-developer-first-year-academy', sharedSeo);
+assert.equal(academyWindow.suggestedStatus, 'open');
+assert.equal(academyWindow.detectedSignal, 'February 7, 2027');
+assert.equal(checkIntake('seo-tech-developer-first-year-academy', sharedSeo, '2027-02-08').result, 'Deadline passed');
+assert.equal(checkIntake('microsoft-explore-watch', 'Apply now for an apprenticeship.', '2026-12-19',
+  'https://careers.microsoft.com/v2/global/en/exploremicrosoft').suggestedStatus, 'watching');
+assert.equal(checkIntake('develop-for-good-student-projects',
+  'Apply now. Summer 2027 batch timeline Mar 27, 2027 Student volunteer application deadline').suggestedStatus, 'watching');
+assert.equal(checkIntake('acm-w-research-conference-scholarships',
+  'Upcoming deadline: Conferences April 1, 2027 through May 31, 2027. Applications must be submitted by February 15, 2027.').detectedSignal,
+  'February 15, 2027');
+
 const decemberCheck = new Date('2026-12-18T17:00:00Z');
 const sparSource = { program_id: 'spar-ai-safety-spring-2027' };
 const sparText = 'Spring 2027 fellow applications are open! Apply now. Apply by January 13. Sign up for updates.';

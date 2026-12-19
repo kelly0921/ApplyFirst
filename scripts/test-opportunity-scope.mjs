@@ -60,7 +60,7 @@ const [architect, spar, goodWork, challenge, foundation] = reviewedIds.map((id) 
   assert.equal(inventory.filter((item) => item.id === id || item.url === record.url ||
     item.applicationUrl === record.applicationUrl).length, 1, id);
   assert.equal(record.category, 'Applied AI Experience');
-  assert.equal(record.deliveryEnabled, false);
+  assert.equal(record.deliveryEnabled, id !== 'clickhouse-goodwork-hackathon-2027');
   return record;
 });
 assert.equal(architect.deadline, '');

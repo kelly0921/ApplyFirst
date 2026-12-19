@@ -2189,6 +2189,11 @@ a {
   padding: 9px 10px;
 }
 
+.watch-setup-receipt[data-active="false"] {
+  background: #f8fafc;
+  border-color: var(--line);
+}
+
 .alert-preview-panel {
   display: grid;
   grid-template-columns: minmax(220px, 0.28fr) minmax(0, 1fr);
@@ -6626,51 +6631,32 @@ a {
 }
 
 
-.save-next-step {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
+.program-email-note {
+  display: flex;
   align-items: center;
-  border: 1px solid rgba(15, 127, 150, 0.18);
-  border-radius: 10px;
-  background:
-    linear-gradient(145deg, rgba(232, 247, 239, 0.94), rgba(255, 255, 255, 0.94)),
-    #ffffff;
-  padding: 9px 10px;
-}
-
-.save-next-step div {
-  display: grid;
-  gap: 3px;
-}
-
-.save-next-step span {
-  color: var(--green);
-  font-size: 0.68rem;
-  font-weight: 900;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.save-next-step strong,
-.save-next-step p {
-  margin: 0;
-}
-
-.save-next-step strong {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  border-left: 3px solid var(--green);
+  border-radius: 0 8px 8px 0;
+  background: #f4f8f9;
   color: var(--ink);
-  font-size: 0.94rem;
-  line-height: 1.2;
+  padding: 10px 12px;
+  font-size: 0.81rem;
+  line-height: 1.4;
 }
 
-.save-next-step p {
+.program-email-note div {
+  flex: 1 1 210px;
+}
+
+.program-email-note p {
+  margin: 2px 0 0;
   color: var(--muted);
-  font-size: 0.8rem;
-  font-weight: 520;
-  line-height: 1.35;
 }
 
-.save-next-step button,
+.watch-setup-receipt button,
+.program-email-note button,
 .detail-feedback-link {
   border: 1px solid rgba(15, 127, 150, 0.22);
   border-radius: 10px;
@@ -6682,7 +6668,7 @@ a {
   white-space: nowrap;
 }
 
-.save-next-step button {
+.program-email-note button {
   background: var(--green);
   color: #ffffff;
 }
@@ -8287,7 +8273,7 @@ a {
   .library-stats,
   .first-session-steps,
   .first-session-actions,
-  .save-next-step,
+  .program-email-note,
   .beta-alert-actions,
   .beta-alert-feed-list,
   .alert-program-list,
@@ -8512,7 +8498,7 @@ a {
   }
 
   .first-session-actions button,
-  .save-next-step button {
+  .program-email-note button {
     width: 100%;
   }
 

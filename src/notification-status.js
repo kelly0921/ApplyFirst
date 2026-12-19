@@ -1,0 +1,56 @@
+import { intakeAcceptsAlerts } from './confirmed-watch.js';
+import { canUseLiveTiming, getMonitoringReadiness } from './opportunities.js';
+import { evaluateStudentDelivery, inferProgramCycleKey } from '../workers/proactive-delivery.js';
+
+export function timingDescription(timing) {
+  return ({
+    openOnly: 'new openings',
+    openAndDeadline: 'new openings and deadline reminders',
+    prepOpenDeadline: 'prep updates, new openings and deadline reminders',
+  })[timing] || 'new openings';
+}
+
+export function programNotice(program, email, watched, confirmed, evidence, attempts) {
+  const id = program.id;
+  const result = (label, text, action) => ({ label, text, action });
+  const liveOpening = email?.watchOnlyIds?.includes(id);
+  if (watched && !confirmed && (liveOpening || canUseLiveTiming(program))) {
+    return result('Confirm eligibility', 'Confirm your eligibility for future verified opening alerts.', 'confirm');
+  }
+  if (!intakeAcceptsAlerts(id)) return result('Intake ended', 'Email alerts have ended for this intake.');
+  if (program.deliveryEnabled === false || program.monitoringEnabled === false ||
+      (email ? !email.readyIds.includes(id) : !getMonitoringReadiness(program).alertable)) {
+    return result('Monitoring only', 'You can save or watch this program, but it cannot send email alerts yet.');
+  }
+  if (watched && program.requiresConfirmation && !confirmed) {
+    return result('Confirm eligibility', 'Email waits until you confirm the program requirements.', 'confirm');
+  }
+  if ((program.requiresConfirmation || liveOpening) && !watched) {
+    return result('Watch required', 'Watch and confirm eligibility to request alerts. My Focus excludes this program.');
+  }
+  if (!email) return result('Email unverified', 'We could not verify your email settings.', 'settings');
+  if (!email.active) return result('Email off', watched
+    ? 'Your Watch is saved. Activate email to receive updates.'
+    : 'Activate email for My Focus recommendations and Watch alerts.', 'activate');
+  if (email.classConflicts.includes(id)) return result('Class year mismatch', 'Your active class year excludes this program.', 'settings');
+  const cycle = inferProgramCycleKey(program);
+  const year = cycle.match(/20\d\d/)?.[0];
+  const eligibility = evaluateStudentDelivery({
+    relationship: { ...evidence, applicationAttempts: attempts, isWatching: watched },
+    programCycleKey: cycle, deliveryClass: 'act_now',
+    isFutureCycle: year ? Number(year) > new Date().getUTCFullYear() : undefined,
+  });
+  if (!eligibility.eligible) {
+    return result('Opening alerts paused', eligibility.suppressionReason.includes('application') ||
+      eligibility.suppressionReason.includes('applied')
+      ? 'You already recorded an application. Repeat opening alerts are suppressed.'
+      : 'Your eligibility feedback excludes this opening.');
+  }
+  if (watched && liveOpening) return result('Watch email on',
+    'Only verified new openings qualify. Deadline reminders need separately reviewed dates.', 'settings');
+  if (watched) return result('Watch email on',
+    'Eligible for ' + timingDescription(email.sendTiming) + '. Watching does not resend an existing opening.', 'settings');
+  if (email.focusIds.includes(id)) return result('My Focus match',
+    'Eligible for recommendations and ' + timingDescription(email.sendTiming) + '. Watch to follow it separately.', 'settings');
+  return result('Outside My Focus', 'Watch to follow this program without changing your interests.');
+}

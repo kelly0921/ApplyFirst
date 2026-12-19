@@ -125,7 +125,8 @@ function matchProgramToFocus(focus = {}, program = {}) {
     roleTrackIsBroad || includesCaseInsensitive(roleTracks, roleTrack)
   );
 
-  if (!classMatch || !roleMatch) {
+  const priorityMatch = !focus.priority || focus.priority === 'all' || focus.priority === program.priority;
+  if (!classMatch || !roleMatch || !priorityMatch) {
     return {
       matches: false,
       score: 0,
@@ -435,9 +436,9 @@ function evaluateStudentDelivery(input = {}) {
   }
 
   const recentUnknownCycleAttempt = Boolean(
-    !programCycleKey &&
       deliveryClass !== 'prepare' &&
-      attempts.some((attempt) => isRecentApplicationAttempt(attempt, input.now)),
+      attempts.some(attempt => (!programCycleKey || !normalizeCycleKey(attempt?.cycleLabel)) &&
+        isRecentApplicationAttempt(attempt, input.now)),
   );
 
   if (recentUnknownCycleAttempt) {
@@ -564,6 +565,7 @@ function getPriorityAlertReason(candidate = {}, options = {}) {
   if (candidate.deliveryIntent === 'deadline_soon' && deadlineDays <= priorityDeadlineDays) {
     return 'urgent_deadline';
   }
+  if (candidate.isWatching && candidate.deliveryIntent === 'deadline_soon') return 'watched_deadline';
 
   if (candidate.isWatching === true && candidate.watchFresh === true) {
     return 'watched_opening';

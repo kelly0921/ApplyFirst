@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import {
   getMonitorSignal,
   getMonitoringReadiness,
+  canUseLiveTiming,
   getOpportunityTracks,
   getSourceUpdatePlan,
   monitoringOnlySources,
@@ -77,7 +78,10 @@ where status = 'auto_ready'
   and official_source_id in (
     select id
     from official_sources
-    where seeded_sample = 0
+    where seeded_sample = 0 and not exists (
+      select 1 from program_delivery_catalog c where c.program_id = official_sources.program_id
+      and c.delivery_enabled = 1 and c.verified = 1 and c.timing_only = 1
+    )
   );
 `;
 }
@@ -292,6 +296,7 @@ function createDeliveryCatalogStatements(rows) {
   official_url,
   verified,
   monitoring_ready,
+  timing_only,
   delivery_enabled,
   verified_at,
   updated_at
@@ -314,6 +319,7 @@ on conflict(program_id) do update set
   official_url = excluded.official_url,
   verified = excluded.verified,
   monitoring_ready = excluded.monitoring_ready,
+  timing_only = excluded.timing_only,
   delivery_enabled = excluded.delivery_enabled,
   verified_at = excluded.verified_at,
   updated_at = excluded.updated_at;`).join('\n\n');
@@ -338,6 +344,7 @@ function createDeliveryCatalogValueSql(row) {
     sqlValue(row.officialUrl),
     sqlBoolean(row.verified),
     sqlBoolean(row.monitoringReady),
+    sqlBoolean(row.timingOnly),
     1,
     sqlValue(row.verifiedAt),
     "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
@@ -370,6 +377,7 @@ function createDeliveryCatalogRow(opportunity, readiness) {
       Boolean(verifiedAt) &&
       currentStatus !== 'needs_review',
     monitoringReady: readiness.alertable,
+    timingOnly: canUseLiveTiming(opportunity, readiness),
     verifiedAt,
   };
 }
@@ -1459,7 +1467,7 @@ function createVerifiedScheduleOverrides() {
     {
       cycleFrequency: 'annual',
       expectedOpenMonths: [1, 2, 3],
-      lastKnownOpenAt: '2026-01-01',
+      lastKnownOpenAt: '2027-01-12',
       activeLeadDays: 120,
       activeCheckIntervalHours: 24,
       warmupCheckIntervalHours: 72,
@@ -1471,7 +1479,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('current_cycle_deadline', 'site:tech.seo-usa.org "SEO Tech Developer" "2027" "deadline"', 'Find the next application window if the page updates.'),
       ],
       scheduleNote:
-        'SEO Tech Developer is annual. Official page listed Jan-Mar 2026 applications; watch winter for the next cycle.',
+        'Core window January 12 to March 1, 2027. Verify the application form separately from the Academy.',
     },
   ],
   [
@@ -1479,7 +1487,7 @@ function createVerifiedScheduleOverrides() {
     {
       cycleFrequency: 'annual',
       expectedOpenMonths: [11, 12],
-      lastKnownOpenAt: '2025-11-12',
+      lastKnownOpenAt: '2026-12-14',
       activeLeadDays: 120,
       activeCheckIntervalHours: 24,
       warmupCheckIntervalHours: 72,
@@ -1491,7 +1499,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('current_cycle_deadline', 'site:tech.seo-usa.org "First-Year Academy" "deadline"', 'Find current-cycle close date if posted.'),
       ],
       scheduleNote:
-        'First-Year Academy previously opened Nov 12. Monitor in fall and hold alerts until a current close date is confirmed.',
+        'Academy window December 14, 2026 through February 7, 2027. Use only the Academy application.',
     },
   ],
   [

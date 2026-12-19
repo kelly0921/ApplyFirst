@@ -1,4 +1,5 @@
 import { appliedAiSearchAt, isAppliedAiLead } from './applied-ai-radar.js';
+import { allowsProgramEmail, confirmationKey, timingConfirmationKey } from '../src/confirmed-watch.js';
 import {
   buildDeliveryCopyState,
   buildDeliveryDedupeKey,
@@ -1378,8 +1379,39 @@ async function updateApplicationOutcome(env, attemptIdValue, body) {
 
 async function getProgramWatches(env, url) {
   const workspace = await findWorkspaceByAccessCode(env, url.searchParams.get('code'));
+  const subscription = await env.DB.prepare(
+    `select class_year as classYear, role_track as roleTrack, priority, send_timing as sendTiming
+     from watch_requests
+     where workspace_id = ? and status = 'active'
+       and coalesce(unsubscribed_at, '') = '' and trim(coalesce(email, '')) != ''
+       and coalesce(notification_consent_at, '') != ''
+       and preferred_contact_method in ('email', 'both')
+     order by created_at desc, id desc limit 1`,
+  ).bind(workspace.id).first();
+  const catalog = await env.DB.prepare(
+    `select c.program_id as id, class_years_json as years, role_tracks_json as tracks, priority,
+        readiness.decision as deliveryRoute
+     from program_delivery_catalog c
+     join program_delivery_readiness readiness on readiness.program_id = c.program_id
+     where readiness.decision in ('ready','watch_only')`,
+  ).all();
+  const readyIds = [];
+  const watchOnlyIds = [];
+  const focusIds = [];
+  const classConflicts = [];
+  for (const row of catalog.results || []) {
+    readyIds.push(row.id);
+    if (row.deliveryRoute === 'watch_only') watchOnlyIds.push(row.id);
+    if (!subscription) continue;
+    const classYears = parseJsonArray(row.years);
+    const match = matchProgramToFocus(subscription, {
+      classYears, roleTracks: parseJsonArray(row.tracks), priority: row.priority,
+    });
+    if (subscription.classYear && classYears.length && !match.classMatch) classConflicts.push(row.id);
+    if (row.deliveryRoute === 'ready' && match.matches && !confirmationKey(row.id)) focusIds.push(row.id);
+  }
   const result = await env.DB.prepare(
-    `select program_id as programId, is_watching as isWatching,
+    `select program_id as programId, is_watching as isWatching, eligibility_key as eligibilityKey,
       started_at as startedAt, stopped_at as stoppedAt, updated_at as updatedAt
      from beta_program_watches
      where workspace_id = ?
@@ -1390,7 +1422,13 @@ async function getProgramWatches(env, url) {
 
   return {
     ok: true,
-    watches: (result.results || []).map((row) => ({ ...row, isWatching: Boolean(row.isWatching) })),
+    emailStatus: { active: Boolean(subscription), sendTiming: subscription?.sendTiming || '',
+      readyIds, focusIds, classConflicts, watchOnlyIds },
+    watches: (result.results || []).map(({ eligibilityKey, ...row }) => ({
+      ...row, isWatching: Boolean(row.isWatching),
+      confirmed: Boolean(row.isWatching && eligibilityKey &&
+        eligibilityKey === (confirmationKey(row.programId) || timingConfirmationKey(row.programId))),
+    })),
   };
 }
 
@@ -1402,14 +1440,22 @@ async function saveProgramWatch(env, body) {
     throw httpError(400, 'Program and watching state are required.');
   }
 
+  const timingKey = timingConfirmationKey(programId);
+  const key = body.watching && (confirmationKey(programId) || (body.eligibilityKey === timingKey ? timingKey : ''));
+  if (key && body.eligibilityKey !== key) {
+    throw httpError(400, 'Confirm the current program requirements before watching.');
+  }
   const now = new Date().toISOString();
   await env.DB.prepare(
     `insert into beta_program_watches (
-      id, workspace_id, program_id, is_watching, started_at, stopped_at, updated_at
-    ) values (?, ?, ?, ?, ?, ?, ?)
+      id, workspace_id, program_id, is_watching, started_at, stopped_at, updated_at, eligibility_key
+    ) values (?, ?, ?, ?, ?, ?, ?, ?)
     on conflict(workspace_id, program_id) do update set
+      eligibility_key = excluded.eligibility_key,
       is_watching = excluded.is_watching,
       started_at = case
+        when excluded.is_watching = 1 and (beta_program_watches.is_watching = 0
+          or beta_program_watches.eligibility_key is not excluded.eligibility_key) then excluded.started_at
         when excluded.is_watching = 1 then coalesce(beta_program_watches.started_at, excluded.started_at)
         else beta_program_watches.started_at
       end,
@@ -1424,6 +1470,7 @@ async function saveProgramWatch(env, body) {
       body.watching ? now : null,
       body.watching ? null : now,
       now,
+      key || null,
     )
     .run();
 
@@ -3758,10 +3805,12 @@ async function saveWatchRequest(request, env, ctx) {
     workspaceId = await ensureBetaWorkspaceForAlertSetup(env, accessCode);
   }
   const watchedPrograms = normalizeWatchedPrograms(body.watchedPrograms);
-  const watchedProgramIds = uniqueStrings([
-    ...arrayify(body.watchedProgramIds),
-    ...watchedPrograms.map((program) => program.id),
-  ]).slice(0, 50);
+  // Only the Watch endpoint changes workspace watches. Ignore stale Focus form snapshots.
+  const watchedProgramIds = workspaceId
+    ? (await env.DB.prepare(
+        'select program_id from beta_program_watches where workspace_id = ? and is_watching = 1',
+      ).bind(workspaceId).all()).results.map(row => row.program_id)
+    : uniqueStrings([...arrayify(body.watchedProgramIds), ...watchedPrograms.map(program => program.id)]).slice(0, 50);
 
   await env.DB.prepare(
     `insert into watch_requests (
@@ -3805,7 +3854,7 @@ async function saveWatchRequest(request, env, ctx) {
       cleanString(body.notificationConsentAt || now, 80),
       cleanString(
         body.notificationConsentText ||
-          'I agree to receive ApplyFirst beta alerts for source-confirmed programs that match My Focus. I can unsubscribe from any alert email.',
+          'I agree to receive My Focus recommendations and alerts for programs I watch. I can unsubscribe from any alert email.',
         260,
       ),
       numberOrZero(body.matchCount),
@@ -3821,7 +3870,7 @@ async function saveWatchRequest(request, env, ctx) {
         savedProgramIds: arrayify(body.savedProgramIds).slice(0, 100),
         contactMethod: preferredContactMethod,
         phoneNumber: phone,
-        alertScope: 'focus_matches',
+        alertScope: 'focus_and_explicit_watches',
         notificationConsentAt: cleanString(body.notificationConsentAt || now, 80),
       }),
     )
@@ -3857,29 +3906,6 @@ async function saveWatchRequest(request, env, ctx) {
   }
 
   if (workspaceId) {
-    await env.DB.prepare(
-      `update beta_program_watches
-       set is_watching = 0, stopped_at = ?, updated_at = ?
-       where workspace_id = ? and is_watching = 1`,
-    )
-      .bind(now, now, workspaceId)
-      .run();
-
-    if (watchedProgramIds.length) {
-      await env.DB.batch(
-        watchedProgramIds.map((programId) => env.DB.prepare(
-          `insert into beta_program_watches (
-            id, workspace_id, program_id, is_watching, started_at, stopped_at, updated_at
-          ) values (?, ?, ?, 1, ?, null, ?)
-          on conflict(workspace_id, program_id) do update set
-            is_watching = 1,
-            started_at = coalesce(beta_program_watches.started_at, excluded.started_at),
-            stopped_at = null,
-            updated_at = excluded.updated_at`,
-        ).bind(crypto.randomUUID(), workspaceId, programId, now, now)),
-      );
-    }
-
     await env.DB.prepare(
       `update watch_requests
        set status = 'inactive'
@@ -3922,7 +3948,7 @@ async function saveWatchRequest(request, env, ctx) {
     status: 'active',
     workspaceLinked: Boolean(workspaceId),
     programCount: programRows.length,
-    message: 'Focus alerts saved. ApplyFirst will email high-confidence signals for matching programs and prioritize explicit Watches.',
+    message: 'Focus settings saved. Your Watch list is unchanged.',
   };
 }
 
@@ -4017,11 +4043,6 @@ async function getSourcesForMonitoring(env, { limit, now, force, programIds = []
       where watch_requests.status = 'active'
         and (
           watch_requests.workspace_id is null
-          or not exists (
-            select 1 from beta_program_watches preference
-            where preference.workspace_id = watch_requests.workspace_id
-              and preference.program_id = watch_request_programs.program_id
-          )
           or exists (
             select 1 from beta_program_watches preference
             where preference.workspace_id = watch_requests.workspace_id
@@ -4165,8 +4186,9 @@ async function checkOfficialSource(env, source, options = {}) {
       review_decision,
       changed,
       new_alert_candidate,
+      confirmed_open_until,
       note
-    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       sourceCheckId,
@@ -4179,26 +4201,18 @@ async function checkOfficialSource(env, source, options = {}) {
       analysis.reviewDecision,
       changed ? 1 : 0,
       newAlertCandidate ? 1 : 0,
+      confirmedOpeningStop(source, normalizedText, analysis, fetchedAt),
       analysis.note,
     )
     .run();
 
   if (shouldCreateAlertCandidate) {
-    const proactiveDeliveryOwnsAutomaticSend = shouldRunScheduledProactiveDelivery(env);
     candidateId = await createAlertCandidate(env, {
       source,
       sourceCheckId,
       analysis,
       status: openTransition && shouldAutoSendWatchedOpenAlerts(env) ? 'auto_ready' : 'pending_review',
     });
-
-    if (
-      openTransition &&
-      shouldAutoSendWatchedOpenAlerts(env) &&
-      !proactiveDeliveryOwnsAutomaticSend
-    ) {
-      autoSendResult = await sendCandidateNotifications(env, candidateId, { trigger: 'auto' });
-    }
   }
 
   await upsertProgramAlertState(env, {
@@ -4209,7 +4223,6 @@ async function checkOfficialSource(env, source, options = {}) {
     analysis,
     changed,
     checkedAt: fetchedAt,
-    autoAlertedAt: hasSuccessfulDelivery(autoSendResult) ? new Date().toISOString() : '',
   });
 
   await env.DB.prepare(
@@ -4225,6 +4238,17 @@ async function checkOfficialSource(env, source, options = {}) {
     .run();
 
   await upsertSourceScheduleAfterCheck(env, nextSchedule);
+
+  // All senders must see the same persisted status and source health.
+  if (candidateId && openTransition && shouldAutoSendWatchedOpenAlerts(env) &&
+      !confirmationKey(source.program_id) && !shouldRunScheduledProactiveDelivery(env)) {
+    autoSendResult = await sendCandidateNotifications(env, candidateId, { trigger: 'auto' });
+    if (hasSuccessfulDelivery(autoSendResult)) {
+      await env.DB.prepare(
+        'update program_alert_states set auto_alerted_at = ? where program_id = ? and last_alert_candidate_id = ?',
+      ).bind(new Date().toISOString(), source.program_id, candidateId).run();
+    }
+  }
 
   return {
     programId: source.program_id,
@@ -4445,11 +4469,6 @@ async function getDiscoveryQueue(env, url) {
       where watch_requests.status = 'active'
         and (
           watch_requests.workspace_id is null
-          or not exists (
-            select 1 from beta_program_watches preference
-            where preference.workspace_id = watch_requests.workspace_id
-              and preference.program_id = watch_request_programs.program_id
-          )
           or exists (
             select 1 from beta_program_watches preference
             where preference.workspace_id = watch_requests.workspace_id
@@ -6214,6 +6233,7 @@ async function alertExistingOpenProgramsForWatchRequest(env, watchRequestId, wat
   const deliveryResults = [];
 
   for (const programId of uniqueProgramIds) {
+    if (confirmationKey(programId)) continue;
     const state = await env.DB.prepare(
       `select program_id, last_alert_candidate_id
        from program_alert_states
@@ -6757,6 +6777,7 @@ async function getReadinessQueue(env) {
       source_schedule_profiles.source_volatility as sourceVolatility,
       source_schedule_profiles.curated_status_reviewed_at as lastVerifiedAt,
       program_alert_states.status as alertStatus,
+      readiness.decision as deliveryRoute,
       program_alert_states.confidence,
       program_alert_states.review_decision as reviewDecision,
       program_alert_states.result,
@@ -6789,6 +6810,7 @@ async function getReadinessQueue(env) {
       on source_schedule_profiles.official_source_id = official_sources.id
     left join program_alert_states
       on program_alert_states.program_id = official_sources.program_id
+    left join program_delivery_readiness readiness on readiness.source_id = official_sources.id
     left join (
       select official_source_id, max(fetched_at) as last_successful_check_at
       from page_snapshots
@@ -6809,11 +6831,6 @@ async function getReadinessQueue(env) {
         and (watch_requests.unsubscribed_at is null or watch_requests.unsubscribed_at = '')
         and (
           watch_requests.workspace_id is null
-          or not exists (
-            select 1 from beta_program_watches preference
-            where preference.workspace_id = watch_requests.workspace_id
-              and preference.program_id = watch_request_programs.program_id
-          )
           or exists (
             select 1 from beta_program_watches preference
             where preference.workspace_id = watch_requests.workspace_id
@@ -6847,8 +6864,7 @@ async function getReadinessQueue(env) {
       coalesce(watched.active_watch_count, 0) desc,
       coalesce(alerts.pending_alert_count, 0) desc,
       coalesce(discovery.pending_discovery_count, 0) desc,
-      official_sources.program_name asc
-    limit 100`,
+      official_sources.program_name asc`,
   )
     .bind(now, now)
     .all();
@@ -6866,8 +6882,12 @@ async function getReadinessQueue(env) {
 }
 
 function buildReadinessItem(row) {
-  const state = inferReadinessState(row);
-  const action = getReadinessAction(state, row);
+  const blocked = ['open', 'deadline', 'open_review'].includes(row.alertStatus) &&
+    row.deliveryRoute && !['ready', 'watch_only'].includes(row.deliveryRoute);
+  const state = blocked ? 'Alert Review' : inferReadinessState(row);
+  const action = blocked ? 'Email held. ' + row.deliveryRoute + '.'
+    : row.deliveryRoute === 'watch_only' ? 'Verified opening for explicit Watches only. Review the dates before enabling Focus.'
+    : getReadinessAction(state, row);
 
   return {
     programId: row.programId,
@@ -7106,16 +7126,23 @@ async function runProactiveDelivery(env, options = {}) {
 
     for (const program of inputs.programs) {
       const relationship = relationshipByProgram.get(program.programId) || createEmptyDeliveryRelationship();
+      if (deliveryHold(program)) continue;
       const match = matchProgramToFocus(recipient, program);
       const watched = relationship.isWatching === true;
+      if (program.deliveryRoute === 'watch_only' && (!watched || !recipient.workspaceId)) continue;
 
-      if (!watched && !match.matches) continue;
+      // A program takes one route. Watch ignores Focus interests and ranking,
+      // but cannot override a known class-year conflict or an eligibility hold.
+      if (watched && recipient.classYear && program.classYears.length && !match.classMatch) continue;
+      const focusMatch = !watched && match.matches;
+      if (!watched && !focusMatch) continue;
 
       const cycleKey = inferProgramCycleKey(program);
       const copyState = buildDeliveryCopyState(program, { now: generatedAt });
+      if (!allowsProgramEmail(program, recipient, relationship, copyState, generatedAt)) continue;
       const newlyVerified = isNewlyAvailableForProfile(program, recipient, generatedAt);
 
-      if (onboardingDue) {
+      if (focusMatch && onboardingDue) {
         const onboardingDeliveryClass = classifyOnboardingCandidate(program, { now: generatedAt });
         if (onboardingDeliveryClass) {
           const onboardingEligibility = evaluateStudentDelivery({
@@ -7150,25 +7177,20 @@ async function runProactiveDelivery(env, options = {}) {
               cycleKey,
               dedupeKey: onboardingDedupeKey,
               eligible: true,
-              score: match.score + (watched ? 25 : 0),
-              isWatching: watched,
-              matchReason: watched
-                ? 'You asked ApplyFirst to watch this program.'
-                : buildStudentMatchReason(recipient, program, match),
+              score: match.score,
+              isWatching: false,
+              matchReason: buildStudentMatchReason(recipient, program, match),
               eligibilityUnclear: onboardingEligibility.eligibilityUnclear,
               currentOfficialStatus: copyState.currentStatusVerified,
-              repeatCycle: watched && hasPriorApplicationInDifferentCycle(
-                relationship.applicationAttempts,
-                cycleKey,
-              ),
+              repeatCycle: false,
             });
           }
         }
       }
 
-      if (onboardingDue || onboardingOnly) continue;
+      if (onboardingOnly || (onboardingDue && focusMatch)) continue;
 
-      const freshActionable = !watched && match.matches && isFreshActionableForProfile(
+      const freshActionable = focusMatch && isFreshActionableForProfile(
         program,
         recipient,
         generatedAt,
@@ -7203,10 +7225,10 @@ async function runProactiveDelivery(env, options = {}) {
         confidence: program.confidence,
         verified: program.verified,
         watched: watched && watchedFresh,
-        focusMatch: match.matches,
+        focusMatch,
         freshActionable,
         currentOfficialStatus: copyState.currentStatusVerified,
-        newlyVerified,
+        newlyVerified: focusMatch && newlyVerified,
         hasPreparationBenefit:
           recipient.sendTiming === 'prepOpenDeadline' && Boolean(program.openDate || program.deadline),
       });
@@ -7218,7 +7240,7 @@ async function runProactiveDelivery(env, options = {}) {
         relationship,
         programCycleKey: cycleKey,
         isFutureCycle: isProgramCycleInFuture(cycleKey, generatedAt),
-        watchSpecific: false,
+        watchSpecific: watched,
       });
 
       if (!eligibility.eligible) continue;
@@ -7266,7 +7288,7 @@ async function runProactiveDelivery(env, options = {}) {
         dedupeKey,
         crossClassDedupeKey,
         eligible: true,
-        score: match.score + (watched ? 25 : 0),
+        score: watched ? 100 : match.score,
         isWatching: watched,
         watchFresh: watchedFresh,
         freshActionable,
@@ -7295,7 +7317,7 @@ async function runProactiveDelivery(env, options = {}) {
       }
     }
 
-    if (onboardingDue) {
+    if (onboardingDue && !immediateCandidates.length && !(digestDue && digestCandidates.length)) {
       const items = selectOnboardingItems(onboardingCandidates, {
         limit: Number(env.PROACTIVE_ONBOARDING_MAX_ITEMS || 12),
       });
@@ -7389,6 +7411,7 @@ async function runProactiveDelivery(env, options = {}) {
     const priorityItem = [...immediateCandidates]
       .filter((candidate) => Boolean(candidate.priorityReason))
       .sort((left, right) => (
+        Number(right.isWatching) - Number(left.isWatching) ||
         Number(right.priorityReason === 'urgent_deadline') -
           Number(left.priorityReason === 'urgent_deadline') ||
         Number(right.score || 0) - Number(left.score || 0)
@@ -7530,16 +7553,20 @@ async function runProactiveDelivery(env, options = {}) {
       prioritySentLast24Hours === 0 &&
       routineSentLast24Hours === 0
     ) {
-      const items = selectDigestItems(digestCandidates, {
+      const digestOptions = {
         limit: Number(env.PROACTIVE_DIGEST_MAX_ITEMS || 5),
         immediateProgramCycles: inputs.digestSuppressedProgramCyclesByRecipient.get(
           recipientKey,
         ) || [],
-      });
+      };
+      const watchPrep = selectDigestItems(digestCandidates.filter(item => item.isWatching), digestOptions);
+      const items = watchPrep.length ? watchPrep :
+        selectDigestItems(digestCandidates.filter(item => !item.isWatching), digestOptions);
 
       if (items.length) {
         const deliveryClass = items.every((item) => item.deliveryClass === 'prepare') ? 'prepare' : 'discover';
-        const entrySource = deliveryClass === 'prepare' ? 'prepare_alert' : 'personalized_discovery_digest';
+        const entrySource = watchPrep.length ? 'watched_program_alert' :
+          deliveryClass === 'prepare' ? 'prepare_alert' : 'personalized_discovery_digest';
         const batchDedupeKey = `weekly:${recipientKey}:${periodKey}`;
 
         if (inputs.sentBatchDedupeKeys.has(batchDedupeKey)) {
@@ -7708,7 +7735,7 @@ async function evaluateImmediateAlertEligibility(env, candidate, recipient) {
     relationship: {
       relevance: evidence?.relevance || '',
       relevanceSource: evidence?.relevanceSource || '',
-      isWatching: watch ? Boolean(watch.isWatching) : true,
+      isWatching: Boolean(watch?.isWatching),
       applicationAttempts: attempts.results || [],
     },
     programCycleKey: cycleKey,
@@ -7743,6 +7770,7 @@ async function prepareImmediateDeliveryBatch(env, candidate, recipient) {
     dedupeKey: `immediate:${itemDedupeKey}`,
     items: [{
       programId: candidate.programId,
+      alertCandidateId: candidate.id,
       programName: candidate.programName || candidate.title,
       organization: candidate.organization,
       deliveryClass: 'act_now',
@@ -7778,6 +7806,8 @@ async function getProactiveDeliveryInputs(env, preferredWatchRequestId = '') {
       request.id,
       request.workspace_id as workspaceId,
       request.email,
+      request.notification_consent_at as consentAt,
+      request.preferred_contact_method as contactMethod,
       request.class_year as classYear,
       request.role_track as roleTrack,
       request.priority,
@@ -7802,6 +7832,8 @@ async function getProactiveDeliveryInputs(env, preferredWatchRequestId = '') {
       ) as firstProfileCreatedAt
      from watch_requests request
      where request.status = 'active'
+       and coalesce(request.notification_consent_at, '') != ''
+       and request.preferred_contact_method in ('email', 'both')
        and request.email is not null
        and request.email != ''
        and (request.unsubscribed_at is null or request.unsubscribed_at = '')
@@ -7877,8 +7909,9 @@ async function getProactiveDeliveryInputs(env, preferredWatchRequestId = '') {
             then coalesce(state.status, catalog.current_status)
           else catalog.current_status
         end as status,
-        catalog.open_date as openDate,
-        catalog.deadline,
+        readiness.decision as deliveryRoute,
+        case when readiness.decision = 'ready' then catalog.open_date else '' end as openDate,
+        case when readiness.decision = 'ready' then catalog.deadline else '' end as deadline,
         catalog.short_description as shortDescription,
         catalog.eligibility_summary as eligibilitySummary,
         catalog.official_url as officialUrl,
@@ -7901,30 +7934,30 @@ async function getProactiveDeliveryInputs(env, preferredWatchRequestId = '') {
         schedule.curated_status as curatedStatus,
         schedule.curated_status_reviewed_at as curatedStatusReviewedAt,
         schedule.curated_open_date as curatedOpenDate,
-        schedule.curated_deadline as curatedDeadline,
+        case when readiness.decision = 'ready' then schedule.curated_deadline else '' end as curatedDeadline,
         case
+          when readiness.decision = 'watch_only' then live_candidate.created_at
           when state.last_checked_at is not null
             and (catalog.verified_at is null or state.last_checked_at > catalog.verified_at)
             then coalesce(state.last_changed_at, state.last_checked_at)
           else catalog.verified_at
         end as statusChangedAt,
         catalog.updated_at as updatedAt,
-        (
-          select candidate.id
-          from alert_candidates candidate
-          where candidate.program_id = catalog.program_id
-            and candidate.status = 'auto_ready'
-          order by candidate.created_at desc
-          limit 1
-        ) as alertCandidateId
+        live_candidate.id as alertCandidateId,
+        live_candidate.status as candidateStatus,
+        state.result as latestResult
        from program_delivery_catalog catalog
        inner join official_sources source
          on source.program_id = catalog.program_id and source.enabled = 1
        left join program_alert_states state on state.program_id = catalog.program_id
+         and state.official_source_id = source.id
+       inner join program_delivery_readiness readiness on readiness.source_id = source.id
+       left join alert_candidates live_candidate on live_candidate.id = state.last_alert_candidate_id
+         and live_candidate.official_source_id = source.id
+         and state.status in ('open','deadline','open_review')
+         and (catalog.verified_at is null or state.last_checked_at > catalog.verified_at)
        left join source_schedule_profiles schedule on schedule.official_source_id = source.id
-       where catalog.delivery_enabled = 1
-         and catalog.verified = 1
-         and catalog.monitoring_ready = 1
+       where readiness.decision in ('ready','watch_only')
        group by catalog.program_id
        order by catalog.verified_at desc, catalog.program_name asc`,
     ).all(),
@@ -7935,7 +7968,7 @@ async function getProactiveDeliveryInputs(env, preferredWatchRequestId = '') {
     ).all(),
     env.DB.prepare(
       `select workspace_id as workspaceId, program_id as programId, is_watching as isWatching,
-        started_at as startedAt
+        started_at as startedAt, eligibility_key as confirmationKey
        from beta_program_watches`,
     ).all(),
     env.DB.prepare(
@@ -8251,6 +8284,7 @@ function buildDeliveryRelationshipMap(recipient, inputs) {
     if (!matchesWorkspace && !matchesLegacyRequest && !matchesLegacyEmail) continue;
     Object.assign(ensure(watch.programId), {
       isWatching: Boolean(watch.isWatching),
+      confirmationKey: matchesWorkspace ? watch.confirmationKey : null,
       watchStartedAt: watch.startedAt || recipient.createdAt || '',
     });
   }
@@ -8349,7 +8383,8 @@ async function createProactiveDeliveryBatch(env, input) {
   const engagementTokenHash = await sha256Hex(engagementToken);
   const now = new Date().toISOString();
 
-  await env.DB.prepare(
+  // Claim the batch only if nobody else took it after our eligibility read.
+  const claim = await env.DB.prepare(
     `insert into proactive_delivery_batches (
       id, watch_request_id, workspace_id, delivery_class, delivery_format,
       entry_source, channel, status, period_key, dedupe_key,
@@ -8361,7 +8396,11 @@ async function createProactiveDeliveryBatch(env, input) {
       eligible_item_count = excluded.eligible_item_count,
       attempted_at = excluded.attempted_at,
       error_message = null,
-      updated_at = excluded.updated_at`,
+      updated_at = excluded.updated_at
+    where proactive_delivery_batches.id = ?
+      and proactive_delivery_batches.status = ?
+      and proactive_delivery_batches.updated_at = ?
+      and proactive_delivery_batches.status != 'sent'`,
   ).bind(
     batchId,
     input.recipient.id,
@@ -8375,7 +8414,11 @@ async function createProactiveDeliveryBatch(env, input) {
     input.items.length,
     now,
     now,
+    existing?.id ?? null,
+    existing?.status ?? null,
+    existing?.updatedAt ?? null,
   ).run();
+  if (claim?.meta?.changes === 0) return { status: 'already_sent', batchId: existing?.id };
 
   await env.DB.prepare(
     `delete from proactive_delivery_items where batch_id = ?`,
@@ -8385,6 +8428,14 @@ async function createProactiveDeliveryBatch(env, input) {
   for (let index = 0; index < input.items.length; index += 1) {
     const item = input.items[index];
     const itemId = crypto.randomUUID();
+    // A failed daily/weekly batch may own the item's key from a prior period.
+    // Keep its history but never reuse a link signed for another batch.
+    await env.DB.prepare(
+      `update proactive_delivery_items set dedupe_key = 'failed:' || id
+       where dedupe_key = ? and batch_id in (
+         select id from proactive_delivery_batches where status = 'failed'
+       )`,
+    ).bind(item.dedupeKey).run();
     await env.DB.prepare(
       `insert or ignore into proactive_delivery_items (
         id, batch_id, program_id, alert_candidate_id, delivery_class, cycle_key, match_reason,
@@ -8408,9 +8459,13 @@ async function createProactiveDeliveryBatch(env, input) {
       index + 1,
     ).run();
     const savedItem = await env.DB.prepare(
-      `select id from proactive_delivery_items where dedupe_key = ? limit 1`,
-    ).bind(item.dedupeKey).first();
-    itemRows.push({ ...item, itemId: savedItem?.id || itemId });
+      `select id from proactive_delivery_items where dedupe_key = ? and batch_id = ? limit 1`,
+    ).bind(item.dedupeKey, batchId).first();
+    if (!savedItem) {
+      await updateProactiveDeliveryBatch(env, batchId, { status: 'failed', errorMessage: 'Item already claimed' });
+      return { status: 'already_sent', batchId };
+    }
+    itemRows.push({ ...item, itemId: savedItem.id });
   }
 
   return {
@@ -8743,6 +8798,33 @@ function getSecondaryDeliveryCtaLabel(item = {}) {
     : 'Watch in ApplyFirst';
 }
 
+function deliveryHold(program) {
+  if (['closed', 'expired'].includes(program.status) ||
+      (program.statusEvidenceType === 'source_check' && isExplicitNonActionableAnalysis({ result: program.latestResult }))) {
+    return 'Application window is inactive';
+  }
+  if (program.candidateStatus && !['pending_review', 'auto_ready', 'sent', 'auto_sent'].includes(program.candidateStatus)) {
+    return 'Alert candidate is no longer active';
+  }
+  return '';
+}
+
+function immediateDeliveryHold(candidate) {
+  if (candidate.deliveryRoute !== 'ready') return 'Source or catalog is unavailable for immediate delivery';
+  if (candidate.latestId !== candidate.id) return 'Alert has been superseded';
+  const item = {
+    ...candidate, status: candidate.currentStatus, candidateStatus: candidate.status,
+    detectedSignal: extractDetectedSignal(candidate.summary || candidate.sourceCheckNote),
+  };
+  const hold = deliveryHold(item);
+  if (hold) return hold;
+  const evidence = buildDeliveryCopyState(item);
+  const valid = candidate.candidateType === 'opening'
+    ? ['current_open', 'current_open_with_deadline'].includes(evidence.stateKey)
+    : candidate.candidateType === 'deadline' && evidence.stateKey === 'current_deadline';
+  return valid ? '' : 'Current verified evidence is required';
+}
+
 async function sendCandidateNotifications(env, candidateId, options = {}) {
   const dryRun = Boolean(options.dryRun);
   const preferredWatchRequestId = cleanString(options.preferredWatchRequestId, 120);
@@ -8754,11 +8836,14 @@ async function sendCandidateNotifications(env, candidateId, options = {}) {
       alert_candidates.title,
       alert_candidates.summary,
       alert_candidates.status,
-      source_checks.suggested_confidence as confidence,
-      source_checks.review_decision as statusReviewDecision,
-      source_checks.created_at as statusEvidenceAt,
+      program_alert_states.confidence as confidence,
+      program_alert_states.review_decision as statusReviewDecision,
+      program_alert_states.last_checked_at as statusEvidenceAt,
       source_checks.note as sourceCheckNote,
       program_alert_states.status as currentStatus,
+      program_alert_states.result as latestResult,
+      program_alert_states.last_alert_candidate_id as latestId,
+      readiness.decision as deliveryRoute,
       official_sources.program_name as programName,
       official_sources.organization,
       official_sources.url,
@@ -8773,6 +8858,14 @@ async function sendCandidateNotifications(env, candidateId, options = {}) {
     left join official_sources on official_sources.id = alert_candidates.official_source_id
     left join source_checks on source_checks.id = alert_candidates.source_check_id
     left join program_alert_states on program_alert_states.program_id = alert_candidates.program_id
+      and program_alert_states.official_source_id = alert_candidates.official_source_id
+    left join program_delivery_readiness readiness on readiness.source_id = official_sources.id
+      and readiness.program_id = alert_candidates.program_id
+      and exists (
+        select 1 from program_delivery_catalog catalog
+        where catalog.program_id = alert_candidates.program_id
+          and (catalog.verified_at is null or program_alert_states.last_checked_at > catalog.verified_at)
+      )
     left join source_schedule_profiles on source_schedule_profiles.official_source_id = alert_candidates.official_source_id
     where alert_candidates.id = ?
     limit 1`,
@@ -8782,6 +8875,14 @@ async function sendCandidateNotifications(env, candidateId, options = {}) {
 
   if (!candidate) {
     throw httpError(404, 'Alert candidate not found.');
+  }
+  // Only the scheduled planner enforces the full confirmation and cycle policy.
+  if (confirmationKey(candidate.programId)) {
+    throw httpError(409, 'Use scheduled delivery for eligibility-confirmed programs.');
+  }
+  const blockedReason = immediateDeliveryHold(candidate);
+  if (blockedReason) {
+    return { ok: true, candidateId, dryRun, blockedReason, recipients: 0, deliveries: [] };
   }
 
   const recipients = await env.DB.prepare(
@@ -8796,17 +8897,25 @@ async function sendCandidateNotifications(env, candidateId, options = {}) {
     from watch_requests
     inner join watch_request_programs
       on watch_request_programs.watch_request_id = watch_requests.id
+    inner join program_delivery_catalog catalog
+      on catalog.program_id = watch_request_programs.program_id
+      and catalog.delivery_enabled = 1 and catalog.verified = 1 and catalog.monitoring_ready = 1
     where watch_requests.status = 'active'
+      and coalesce(watch_requests.notification_consent_at, '') != ''
+      and (
+        lower(trim(coalesce(watch_requests.class_year, ''))) in ('', 'all', 'all class years')
+        or json_array_length(catalog.class_years_json) = 0
+        or exists (
+          select 1 from json_each(catalog.class_years_json)
+          where lower(value) in ('all class years', lower(trim(watch_requests.class_year)))
+        )
+      )
       and (watch_requests.unsubscribed_at is null or watch_requests.unsubscribed_at = '')
       and watch_request_programs.program_id = ?
       and (? = '' or watch_requests.id = ?)
+      and (? != 'deadline' or watch_requests.send_timing in ('openAndDeadline', 'prepOpenDeadline'))
       and (
         watch_requests.workspace_id is null
-        or not exists (
-          select 1 from beta_program_watches preference
-          where preference.workspace_id = watch_requests.workspace_id
-            and preference.program_id = watch_request_programs.program_id
-        )
         or exists (
           select 1 from beta_program_watches preference
           where preference.workspace_id = watch_requests.workspace_id
@@ -8822,6 +8931,7 @@ async function sendCandidateNotifications(env, candidateId, options = {}) {
       candidate.programId,
       preferredWatchRequestId,
       preferredWatchRequestId,
+      candidate.candidateType,
       preferredWatchRequestId,
     )
     .all();
@@ -8963,6 +9073,7 @@ async function reviewAlertCandidate(env, candidateId, body = {}) {
   let preview = null;
   if (decision === 'approve') {
     preview = await sendCandidateNotifications(env, candidateId, { dryRun: true });
+    if (preview.blockedReason) throw httpError(409, preview.blockedReason);
     const readyDeliveries = (preview.deliveries || []).filter((delivery) => delivery.status === 'ready');
 
     if (readyDeliveries.length) {
@@ -8995,9 +9106,17 @@ async function deliverAlert(env, { candidate, recipient, channel, destination, d
      where alert_candidate_id = ?
        and watch_request_id = ?
        and channel = ?
+       and status in ('sent','queued')
+     union all
+     select b.id, b.status
+     from proactive_delivery_items i
+     join proactive_delivery_batches b on b.id=i.batch_id
+     join watch_requests r on r.id=b.watch_request_id
+     where i.alert_candidate_id = ? and b.channel = ? and b.status = 'sent'
+       and lower(trim(r.email)) = lower(trim(?))
      limit 1`,
   )
-    .bind(candidate.id, recipient.id, channel)
+    .bind(candidate.id, recipient.id, channel, candidate.id, channel, destination)
     .first();
 
   if (existingDelivery && ['sent', 'queued'].includes(existingDelivery.status)) {
@@ -9310,8 +9429,15 @@ async function unsubscribeWatchRequest(env, { token, requestId, reason }) {
              unsubscribed_at = ?,
              unsubscribe_reason = ?,
              updated_at = ?
-         where unsubscribe_token = ?`,
-      ).bind(now, reason, now, token)
+         where unsubscribe_token = ?
+            or (status = 'active' and exists (
+              select 1 from watch_requests original
+              where original.unsubscribe_token = ?
+                and original.workspace_id is watch_requests.workspace_id
+                and trim(original.email) != ''
+                and lower(trim(original.email)) = lower(trim(watch_requests.email))
+            ))`,
+      ).bind(now, reason, now, token, token)
     : env.DB.prepare(
         `update watch_requests
          set status = 'unsubscribed',
@@ -9618,7 +9744,66 @@ function findCycleYearSignals(sourceText) {
   return signals;
 }
 
+// Missing timing can be supplied by a named, unambiguous live opening.
+// This stop is conservative and is never advertised as a deadline.
+function confirmedOpeningStop(source, text, analysis, fetchedAt) {
+  if (analysis.suggestedStatus !== 'open' || analysis.suggestedConfidence !== 'high' ||
+      analysis.reviewDecision !== 'Alert Candidate' || !source.program_name) return null;
+  const page = text.replace(/\s+/g, ' ').trim();
+  if (!page.toLowerCase().includes(source.program_name.toLowerCase()) ||
+      /\b(closed|not open|no longer|interest form|waitlist|coming soon|open (?:from|on|in|starting)|applications? will open)\b/i.test(page)) return null;
+  const openings = [...page.matchAll(/\bapplications? (?:is |are )?(?:now )?open\b/gi)];
+  const deadlines = [...page.matchAll(/\b(?:application deadline|apply by|applications? close)\s*(?:is|on|:)?\s*([a-z]+ \d{1,2}, 20\d{2})\b/gi)];
+  if (openings.length !== 1 || deadlines.length !== 1 || !/\bapply now\b/i.test(page)) return null;
+  const opening = openings[0].index;
+  const title = page.toLowerCase().lastIndexOf(source.program_name.toLowerCase(), opening);
+  if (title < 0 || opening - title > 200 || Math.abs(deadlines[0].index - opening) > 240) return null;
+  const stop = parseDateSignal(deadlines[0][1], new Date(fetchedAt));
+  if (!stop || stop.getUTCDate() !== Number(deadlines[0][1].match(/\d+/)[0])) return null;
+  const remaining = stop.getTime() - Date.parse(fetchedAt);
+  return remaining > 0 && remaining <= 180 * 86400000 ? stop.toISOString() : null;
+}
+
 function classifySourceText(sourceText, source, referenceDate = new Date()) {
+  const id = source.program_id;
+  const page = sourceText.trim().replace(/\s+/g, ' ');
+  const hold = reason => buildAnalysis(reason, 'watching', 'medium', 'Monitor Only', '', source, page, '');
+  if (id === 'microsoft-explore-watch' && /\/exploremicrosoft\/?(?:[?#].*)?$/i.test(source.url)) {
+    return hold('Exact posting needed');
+  }
+  if (id === 'develop-for-good-student-projects' && /summer 2027 batch timeline/i.test(page) &&
+      !/student (?:volunteer )?applications are (?:now )?open/i.test(page)) {
+    return hold('Application form needs verification');
+  }
+  if (id === 'acm-w-research-conference-scholarships') {
+    const due = page.match(/upcoming deadline:.{0,230}?submitted by ([a-z]+ \d{1,2}, 20\d{2})/i)?.[1];
+    if (!due || !parseDateSignal(due, referenceDate) || isDateBeforeReference(due, referenceDate)) {
+      return hold('Conference deadline needs verification');
+    }
+    return buildAnalysis('Dates updated', 'deadlineSoon', 'high', 'Deadline Candidate', 'deadline', source, page, due);
+  }
+  if (id === 'seo-tech-developer-core' || id === 'seo-tech-developer-first-year-academy') {
+    // The shared page also links to the previous core form. A future window
+    // or an Academy CTA cannot establish a live core application.
+    const [core, academy = ''] = page.split(/SEO Tech Developer First-Year Academy is/i);
+    const isCore = id === 'seo-tech-developer-core';
+    const section = isCore ? core : academy;
+    const range = isCore
+      ? /submit your application from January 12, 2027\s*[-–—]\s*March 1, 2027/i
+      : /applications are open from December 14, 2026\s*[-–—]\s*February 7, 2027/i;
+    if (!range.test(section) || /applications? (?:is |are )?(?:now )?closed/i.test(section)) {
+      return hold('Intake needs verification');
+    }
+    const start = isCore ? 'January 12, 2027' : 'December 14, 2026';
+    const end = isCore ? 'March 1, 2027' : 'February 7, 2027';
+    if (isDateBeforeReference(end, referenceDate)) return hold('Deadline passed');
+    if (referenceDate < parseDateSignal(start, referenceDate)) {
+      return buildAnalysis('Dates updated', 'expectedSoon', 'high', 'Prep Watch', 'prep_window', source, section, start);
+    }
+    if (isCore || !/apply today/i.test(section)) return buildAnalysis('Verify current form', 'verifyManually',
+      'needsReview', 'Manual Review', '', source, section, end);
+    return buildAnalysis('Application opened', 'open', 'high', 'Alert Candidate', 'opening', source, section, end);
+  }
   const pageAnalysis = classifySourcePageText(sourceText, source, referenceDate);
   return reconcileWithCuratedSourceStatus(pageAnalysis, sourceText, source, referenceDate);
 }
@@ -11061,7 +11246,9 @@ function buildProactiveDigestMessage(env, recipient, prepared, items) {
     : isActionRoundup
       ? 'ApplyFirst Action Roundup'
       : 'ApplyFirst Weekly Update';
-  const focusSummary = buildDigestFocusSummary(recipient);
+  const focusSummary = prepared.entrySource === 'watched_program_alert'
+    ? 'Preparation updates for programs you chose to watch.'
+    : buildDigestFocusSummary(recipient);
   const libraryUrl = publicAppUrl(env);
   const unsubscribeUrl = buildUnsubscribeUrl(env, recipient);
   const textItems = items.flatMap((item, index) => {
@@ -11433,6 +11620,7 @@ export {
   calculateTimingEvidence,
   classifyFetchFailure,
   classifySourceText,
+  confirmedOpeningStop,
   getCuratedTemporalExpiry,
   isEligibleActivation,
   parseConfiguredProgramIds,

@@ -1,0 +1,511 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import worker from '../workers/applyfirst-watch-worker.js';
+import capture from '../workers/applyfirst-capture-worker.js';
+import { confirmationKey } from '../src/confirmed-watch.js';
+
+// Real Worker handlers and migrations. The only external boundaries are
+// simulated source pages, Turnstile and a private in-memory provider.
+const seed = execFileSync(process.execPath, ['scripts/export-d1-watch-seed.mjs'], {
+  encoding: 'utf8', maxBuffer: 8_000_000,
+});
+const base = 'https://worker.example.invalid';
+const app = 'https://app.example.invalid';
+const program = 'linkedin-first-play';
+const second = 'citi-freshman-discovery';
+const iso = (days = 0) => new Date(Date.now() + days * 86400000).toISOString();
+const date = days => new Date(iso(days)).toLocaleDateString('en-US', {
+  month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+});
+
+function lab(t, isCapture = false) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const dir = isCapture ? 'cloudflare/d1-capture' : 'cloudflare/d1';
+  for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) {
+    db.exec(readFileSync(dir + '/' + file, 'utf8'));
+  }
+  const run = (sql, ...args) => db.prepare(sql).run(...args);
+  const one = (sql, ...args) => db.prepare(sql).get(...args);
+  if (!isCapture) {
+    db.exec(seed);
+    db.exec('update program_delivery_catalog set delivery_enabled=0; update official_sources set enabled=0');
+    run('update source_schedule_profiles set next_check_at=?', iso(30));
+  }
+  const mail = [];
+  let reject = false;
+  const pages = new Map();
+  const unexpected = [];
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = String(input.url || input);
+    if (pages.has(url)) return new Response(pages.get(url), { headers: { 'content-type': 'text/html' } });
+    if (isCapture && url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
+      return Response.json({ success: true, action: 'waitlist', hostname: new URL(app).hostname });
+    }
+    unexpected.push(url);
+    throw Error('Network disabled in notification simulation');
+  });
+  t.after(() => assert.deepEqual(unexpected, []));
+  const env = {
+    DB: {
+      prepare(sql) {
+        const stmt = db.prepare(sql);
+        let args = [];
+        return {
+          bind(...values) { args = values; return this; },
+          first: () => stmt.get(...args) ?? null,
+          all: () => ({ results: stmt.all(...args) }),
+          run() {
+            const { changes, lastInsertRowid } = stmt.run(...args);
+            return { meta: { changes, last_row_id: lastInsertRowid } };
+          },
+        };
+      },
+      batch(statements) {
+        db.exec('begin');
+        try {
+          const results = statements.map(s => s.run());
+          db.exec('commit');
+          return results;
+        } catch (error) { db.exec('rollback'); throw error; }
+      },
+    },
+    EMAIL: { async send(message) {
+      assert.match(message.to, /@example\.invalid$/);
+      if (reject) throw Error('Simulated provider rejection');
+      mail.push(message);
+      return { messageId: 'local-' + mail.length };
+    } },
+    WATCH_ADMIN_TOKEN: 'simulation', PUBLIC_APP_URL: app, WATCH_WORKER_PUBLIC_URL: base,
+    ALERT_FROM_EMAIL: 'alerts@example.invalid', SMS_ALERTS_ENABLED: 'false',
+    PROACTIVE_DELIVERY_ENABLED: 'true', AUTO_SEND_WATCHED_OPEN_ALERTS: 'true',
+    AUTO_ALERT_EXISTING_OPEN_ON_WATCH: 'false', AUTO_DISCOVERY_SEARCH_ENABLED: 'false',
+    PROACTIVE_ONBOARDING_START_AT: '2099-01-01', // Existing subscribers in cron scenarios.
+    ENABLE_WAITLIST_EMAIL_CONFIRMATION: 'true', ENABLE_OWNER_WAITLIST_NOTIFICATIONS: 'true',
+    CAPTURE_FROM_EMAIL: 'invite@example.invalid', OWNER_NOTIFY_EMAIL: 'owner@example.invalid',
+    TURNSTILE_SECRET: 'simulation', TURNSTILE_HOSTNAMES: new URL(app).hostname, CORS_ORIGIN: app,
+  };
+  async function request(path, body, admin = true) {
+    const tasks = [];
+    const result = await (isCapture ? capture : worker).fetch(new Request(new URL(path, base), {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: app,
+        ...(admin ? { Authorization: 'Bearer simulation' } : {}) },
+      body: JSON.stringify(body),
+    }), env, { waitUntil: promise => tasks.push(promise) });
+    await Promise.all(tasks);
+    return result;
+  }
+  async function api(path, body) {
+    const response = await request(path, body);
+    const result = await response.json();
+    assert.ok(response.ok, path + ' ' + JSON.stringify(result));
+    return result;
+  }
+  function person(name) {
+    const accessCode = 'AF-LOCAL-' + name.toUpperCase();
+    const hash = createHash('sha256').update('applyfirst-beta-workspace:' + accessCode).digest('hex');
+    run("insert into beta_invitations(access_code_hash,code_label,status) values(?,?,'active')", hash, name);
+    run('insert into beta_access_workspaces(id,access_code_hash) values(?,?)', name, hash);
+    const email = name + '@example.invalid';
+    return {
+      email, accessCode,
+      activate: (prefs = {}) => api('/watch', { accessCode, email, notificationConsentAt: iso(),
+        classYear: 'Freshman', roleTrack: 'Software Engineering', sendTiming: 'openOnly', ...prefs }),
+      watch: (watching = true, programId = program) => api('/analytics/program-watches', {
+        accessCode, programId, watching, eligibilityKey: confirmationKey(programId),
+      }),
+      status: () => api('/analytics/program-watches?code=' + accessCode),
+    };
+  }
+  function publish(status = 'open', { id = program, deadline = '', openDate = '', age = 0 } = {}) {
+    const url = 'https://official.example.invalid/' + id;
+    const at = iso(-age);
+    run(`update program_delivery_catalog set current_status=?, verified_at=?, confidence='high',
+      delivery_enabled=1, verified=1, monitoring_ready=1, class_years_json='["Freshman"]',
+      role_tracks_json='["Software Engineering"]', priority='high', official_url=?, open_date=?, deadline=?
+      where program_id=?`, status, at, url, openDate, deadline, id);
+    run('update official_sources set enabled=1,url=? where program_id=?', url, id);
+    run(`update source_schedule_profiles set curated_status=?,curated_status_reviewed_at=?,
+      curated_deadline=?,curated_open_date=? where program_id=?`, status, at, deadline, openDate, id);
+    return url;
+  }
+  function ageProfiles() {
+    run('update watch_requests set created_at=?', iso(-10));
+    run('update beta_program_watches set started_at=? where is_watching=1', iso(-5));
+  }
+  async function cron(due = true) {
+    const now = new Date();
+    const hour = String((now.getUTCHours() + (due ? 0 : 2)) % 24);
+    env.PROACTIVE_DIGEST_WEEKDAY_UTC = String(now.getUTCDay());
+    env.PROACTIVE_DIGEST_HOUR_UTC = env.PROACTIVE_ACTION_ROUNDUP_HOUR_UTC = hour;
+    const tasks = [];
+    const before = one('select count(*) n from proactive_delivery_runs').n;
+    await worker.scheduled({ cron: '*/30 * * * *', scheduledTime: now.getTime() }, env,
+      { waitUntil: promise => tasks.push(promise) });
+    await Promise.all(tasks);
+    assert.equal(one('select count(*) n from proactive_delivery_runs').n, before + 1);
+  }
+  return { db, env, run, one, mail, pages, api, request, person, publish, ageProfiles, cron,
+    reject: value => { reject = value; },
+    deliver: () => api('/delivery/run', { dryRun: false, force: true }),
+    batches: () => db.prepare("select * from proactive_delivery_batches where status='sent' order by rowid").all(),
+  };
+}
+
+async function verifyMail(l, message, entry) {
+  assert.ok(message.subject && message.html && message.text);
+  assert.equal(message.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+  const unsubscribe = message.headers['List-Unsubscribe'].slice(1, -1);
+  assert.ok(message.text.includes(unsubscribe));
+  const links = [...new Set(message.text.match(/https:\/\/[^\s]+\/delivery\/engagement\?[^\s]+/g))];
+  assert.equal(links.length, 6, message.text);
+  for (const link of links) {
+    const action = new URL(link).searchParams.get('action');
+    const response = await l.request(link);
+    if (['source_clicked', 'program_opened'].includes(action)) {
+      assert.equal(response.status, 302, link);
+      const dest = new URL(response.headers.get('location'));
+      if (action === 'source_clicked') assert.equal(dest.hostname, 'official.example.invalid');
+      else {
+        assert.equal(dest.searchParams.get('entrySource'), entry);
+        assert.equal(dest.searchParams.get('program'), program);
+      }
+    } else assert.equal(response.status, 200);
+  }
+  const invalid = new URL(links[0]);
+  invalid.searchParams.set('token', 'invalid');
+  assert.equal((await l.request(invalid)).status, 403);
+  return unsubscribe;
+}
+
+test('Focus onboarding, repeated setup, feedback, source links and one-click unsubscribe', async t => {
+  const l = lab(t);
+  l.publish();
+  const student = l.person('focus');
+  await student.activate();
+  await student.activate();
+  assert.equal(l.mail.length, 1);
+  const entry = 'focus_onboarding_digest';
+  assert.equal(l.batches()[0].entry_source, entry);
+  const unsubscribe = await verifyMail(l, l.mail[0], entry);
+  await l.request(unsubscribe, {});
+  assert.equal((await student.status()).emailStatus.active, false);
+  l.publish('open', { id: second });
+  await l.cron();
+  assert.equal(l.mail.length, 1);
+});
+
+for (const [entry, status, options, watching, timing] of [
+  ['watched_program_alert', 'open', {}, true],
+  ['focus_match_alert', 'open', { deadline: 'Rolling' }, false],
+  ['action_roundup', 'open', {}, false],
+  ['personalized_discovery_digest', 'watching', { openDate: 'Next intake in spring' }, false],
+  ['prepare_alert', 'opening_soon', { openDate: date(10) }, false, 'prepOpenDeadline'],
+  ['watched_program_alert', 'opening_soon', { openDate: date(10) }, true, 'prepOpenDeadline'],
+  ['focus_match_alert', 'open', { deadline: date(2), age: 15 }, false, 'openAndDeadline'],
+  ['watched_program_alert', 'open', { deadline: date(2), age: 15 }, true, 'openAndDeadline'],
+]) {
+  test(entry + ' / ' + status + ' / ' + (options.deadline || timing || 'opening'), async t => {
+    const l = lab(t);
+    const user = l.person('recipient');
+    if (watching) await user.watch();
+    await user.activate({ roleTrack: watching ? 'Design' : 'Software Engineering', sendTiming: timing || 'openOnly' });
+    l.ageProfiles();
+    l.publish(status, options);
+    const routine = entry.includes('digest') || entry === 'action_roundup' || status === 'opening_soon' || entry === 'prepare_alert';
+    await l.cron(false);
+    assert.equal(l.mail.length, routine ? 0 : 1);
+    await l.cron();
+    assert.equal(l.mail.length, 1);
+    assert.equal(l.batches()[0].entry_source, entry);
+    assert.equal(l.mail[0].to, user.email);
+    if (options.age) assert.match(l.mail[0].subject, /deadline/i);
+    await verifyMail(l, l.mail[0], entry);
+    await l.cron();
+    await l.deliver();
+    assert.equal(l.mail.length, 1);
+  });
+}
+
+test('GET unsubscribe follows the original recipient only across workspace and email changes', async t => {
+  const l = lab(t);
+  const alice = l.person('alice');
+  const bob = l.person('bob');
+  await alice.activate();
+  const token = l.one('select unsubscribe_token from watch_requests').unsubscribe_token;
+  await alice.activate({ email: 'new@example.invalid' });
+  await bob.activate({ email: alice.email });
+  await l.request('/watch/unsubscribe?token=' + token);
+  assert.ok((await alice.status()).emailStatus.active);
+  assert.ok((await bob.status()).emailStatus.active);
+  await bob.activate({ email: alice.email.toUpperCase() });
+  const bobToken = l.one("select unsubscribe_token from watch_requests where workspace_id='bob' order by rowid limit 1").unsubscribe_token;
+  await l.request('/watch/unsubscribe?token=' + bobToken);
+  assert.equal((await bob.status()).emailStatus.active, false);
+  assert.ok((await alice.status()).emailStatus.active);
+});
+
+test('eligibility, class year, explicit feedback, applications, unwatch, consent and disabled SMS', async t => {
+  const l = lab(t);
+  for (const name of ['match', 'outside', 'senior', 'unwatch', 'reject', 'applied', 'nosetup', 'noconsent', 'phone', 'unknown']) {
+    const u = l.person(name);
+    if (name !== 'match') await u.watch();
+    if (name === 'nosetup') continue;
+    await u.activate({
+      roleTrack: name === 'match' ? 'Software Engineering' : 'Design',
+      classYear: name === 'senior' ? 'Senior' : 'Freshman',
+      ...(name === 'phone' ? { contactMethod: 'phone', phoneNumber: '+12025550101' } : {}),
+    });
+    if (name === 'unwatch') await u.watch(false);
+    if (name === 'reject') await l.api('/analytics/program-evidence', {
+      accessCode: u.accessCode, programId: program, relevance: 'not_eligible',
+    });
+    if (name === 'applied' || name === 'unknown') await l.api('/analytics/application-attempts', {
+      accessCode: u.accessCode, programId: program, appliedAt: iso(-1), cycleUnspecified: name === 'unknown',
+    });
+  }
+  l.run("update watch_requests set notification_consent_at=null where workspace_id='noconsent'");
+  l.ageProfiles();
+  l.publish('open', { openDate: date(0) });
+  await l.cron();
+  assert.deepEqual(l.mail.map(m => m.to).sort(), ['match@example.invalid', 'outside@example.invalid']);
+});
+
+test('confirmed Watch requires per-intake confirmation and an active Watch', async t => {
+  const l = lab(t);
+  const id = 'openai-openworks';
+  const a = l.person('confirmed');
+  await a.watch(true, id);
+  await a.activate();
+  const b = l.person('unconfirmed');
+  await b.activate();
+  const missing = await l.request('/analytics/program-watches', { accessCode: b.accessCode, programId: id, watching: true });
+  assert.equal(missing.status, 400);
+  l.publish('open', { id });
+  l.ageProfiles();
+  await l.cron();
+  assert.deepEqual(l.mail.map(m => m.to), [a.email]);
+});
+
+test('provider failure retries once with valid links and no duplicate after recovery', async t => {
+  const l = lab(t);
+  const u = l.person('retry');
+  await u.watch();
+  await u.activate();
+  l.ageProfiles();
+  l.publish();
+  l.reject(true);
+  await l.cron();
+  assert.equal(l.mail.length, 0);
+  assert.equal(l.one('select status from proactive_delivery_batches').status, 'failed');
+  l.reject(false);
+  await l.cron();
+  await l.cron();
+  assert.equal(l.mail.length, 1);
+  await verifyMail(l, l.mail[0], 'watched_program_alert');
+});
+
+test('manual dry run, scheduled monitoring and direct automatic fallback', async t => {
+  const l = lab(t);
+  const u = l.person('direct');
+  await u.watch();
+  await u.activate();
+  l.ageProfiles();
+  const url = l.publish('watching', { age: 60 });
+  l.pages.set(url, 'Applications are open. Apply now. Eligible students may apply by ' + date(12) + '.');
+  l.env.PROACTIVE_DELIVERY_ENABLED = 'false';
+  const run = dryRun => l.api('/watch/run', { programIds: [program], force: true, dryRun });
+  await run(true);
+  assert.equal(l.mail.length, 0);
+  const result = await run(false);
+  assert.equal(l.mail.length, 1, JSON.stringify(result));
+  assert.match(l.mail[0].subject, /is now open/i);
+  assert.match(l.mail[0].text, /applications are now open/i);
+  const { id } = l.one('select id from alert_candidates');
+  const path = '/watch/candidates/' + id + '/send';
+  assert.equal((await l.request(path, {}, false)).ok, false);
+  await l.api(path, { dryRun: true });
+  await l.api(path, { dryRun: false });
+  await run(false);
+  assert.equal(l.mail.length, 1);
+  await verifyMail(l, l.mail[0], 'watched_program_alert');
+});
+
+test('capture confirmation, owner notice, repeat confirmation and beta activation receipt', async t => {
+  const l = lab(t, true);
+  const form = {
+    source: 'applyfirst-waitlist', firstName: 'Test', lastName: 'Student', email: 'test@example.invalid',
+    classYear: 'Freshman', interest: 'Software Engineering', referralSource: 'Other', referralDetail: 'Campus',
+    turnstileToken: 'simulation', emailConsentAt: iso(), emailConsentText: 'I agree to receive email updates.',
+  };
+  const result = await l.api('/waitlist', form);
+  assert.equal(result.confirmationRequired, true);
+  assert.deepEqual(l.mail.map(m => m.to), [form.email]);
+  const url = l.mail[0].text.match(/https:\/\/[^\s]+\/waitlist\/confirm\?token=[a-f0-9]+/)[0];
+  for (let i = 0; i < 2; i++) assert.equal((await l.request(url)).status, 303);
+  assert.deepEqual(l.mail.map(m => m.to), [form.email, l.env.OWNER_NOTIFY_EMAIL]);
+  const setup = { ...form, source: 'applyfirst-beta-email-alert', notificationMode: 'Beta Email Alerts',
+    preferenceSummary: 'Freshman / Software Engineering / Openings Only' };
+  await l.api('/waitlist', setup);
+  await l.api('/waitlist', setup);
+  assert.deepEqual(l.mail.map(m => m.to), [form.email, l.env.OWNER_NOTIFY_EMAIL, l.env.OWNER_NOTIFY_EMAIL]);
+});
+
+test('a failed roundup can retry in the next period with working item links', async t => {
+  const l = lab(t);
+  await l.person('late').activate();
+  l.ageProfiles();
+  l.publish();
+  l.reject(true);
+  await l.cron();
+  l.run("update proactive_delivery_batches set period_key='2001-01-01', dedupe_key='previous-day', attempted_at=? where status='failed'", iso(-1));
+  l.reject(false);
+  await l.cron();
+  assert.equal(l.mail.length, 1);
+  await verifyMail(l, l.mail[0], 'action_roundup');
+});
+
+test('monitored opening sent by scheduler cannot be replayed by manual candidate send', async t => {
+  const l = lab(t);
+  const user = l.person('monitored');
+  await user.watch();
+  await user.activate();
+  l.ageProfiles();
+  const url = l.publish('watching', { age: 60 });
+  l.pages.set(url, 'Applications are closed.');
+  await l.api('/watch/run', { force: true, programIds: [program] });
+  l.pages.set(url, 'Applications are open. Eligible students apply now. Apply by ' + date(12) + '.');
+  l.run('update source_schedule_profiles set next_check_at=? where program_id=?', iso(-1), program);
+  await l.cron();
+  await l.cron();
+  assert.equal(l.mail.length, 1, JSON.stringify(l.one('select * from program_alert_states')));
+  const { id } = l.one('select id from alert_candidates');
+  await l.api('/watch/candidates/' + id + '/send', { dryRun: false });
+  assert.equal(l.mail.length, 1, 'manual send duplicated scheduled opening');
+});
+
+test('daily priority and rolling weekly caps, Watch before Focus and no duplicate after unwatch', async t => {
+  const l = lab(t);
+  const user = l.person('limited');
+  await user.watch();
+  await user.activate();
+  l.ageProfiles();
+  l.publish();
+  l.publish('open', { id: second, deadline: 'Rolling' });
+  await l.cron();
+  assert.equal(l.batches()[0].entry_source, 'watched_program_alert');
+  await user.watch(false);
+  await l.cron();
+  assert.equal(l.mail.length, 1);
+  l.run('update proactive_delivery_batches set sent_at=?', iso(-2));
+  l.env.PROACTIVE_EMAIL_CAP_7_DAYS = '1';
+  await l.cron();
+  assert.equal(l.mail.length, 1);
+  l.run('update proactive_delivery_batches set sent_at=?', iso(-8));
+  await l.cron();
+  assert.equal(l.mail.length, 2);
+  assert.equal(l.batches()[1].entry_source, 'focus_match_alert');
+  assert.equal(l.one('select count(*) n from proactive_delivery_items where program_id=?', program).n, 1);
+});
+
+test('closed, disabled, stale, unverified and opted-out deadlines never generate opening reminders', async t => {
+  const l = lab(t);
+  const user = l.person('quiet');
+  await user.watch();
+  await user.activate({ sendTiming: 'openOnly' });
+  l.ageProfiles();
+  l.publish('open', { deadline: date(2), age: 30 });
+  await l.cron();
+  for (const status of ['closed', 'needs_review', 'watching']) {
+    l.publish(status);
+    await l.cron();
+  }
+  for (const flag of ['delivery_enabled', 'verified', 'monitoring_ready']) {
+    l.publish();
+    l.run('update program_delivery_catalog set ' + flag + '=0 where program_id=?', program);
+    await l.cron();
+  }
+  assert.equal(l.mail.length, 0);
+});
+
+test('overlapping delivery runs send only one Watch email', async t => {
+  const l = lab(t);
+  const u = l.person('overlap');
+  await u.watch();
+  await u.activate();
+  l.ageProfiles();
+  l.publish();
+  await Promise.all([l.deliver(), l.deliver()]);
+  assert.equal(l.mail.length, 1);
+  await verifyMail(l, l.mail[0], 'watched_program_alert');
+});
+
+async function manualCandidate(t) {
+  const l = lab(t);
+  const u = l.person('manual');
+  await u.watch();
+  await u.activate();
+  l.ageProfiles();
+  l.env.AUTO_SEND_WATCHED_OPEN_ALERTS = 'false';
+  const url = l.publish('watching', { age: 60 });
+  l.pages.set(url, 'Applications are open. Apply now. Eligible students may apply by ' + date(12) + '.');
+  await l.api('/watch/run', { programIds: [program], force: true, dryRun: false });
+  const { id } = l.one('select id from alert_candidates');
+  const path = '/watch/candidates/' + id + '/send';
+  return { l, path, id };
+}
+
+for (const reason of ['dismissed', 'disabled', 'closed', 'superseded', 'stale', 'newer closure', 'review hold']) {
+  test(reason + ' candidate cannot be previewed or delivered', async t => {
+    const { l, path, id } = await manualCandidate(t);
+    if (reason === 'dismissed') {
+      const review = await l.api('/watch/candidates/' + id + '/review', { decision: 'dismiss' });
+      assert.equal(review.status, 'dismissed');
+    }
+    if (reason === 'disabled') l.run('update official_sources set enabled=0 where program_id=?', program);
+    if (reason === 'closed') l.run("update program_alert_states set status='closed' where program_id=?", program);
+    if (reason === 'newer closure') l.run("update program_delivery_catalog set current_status='closed',verified_at=? where program_id=?", iso(0), program);
+    if (reason === 'review hold') l.run("update program_alert_states set result='Registration closed',status='watching' where program_id=?", program);
+    if (reason === 'superseded') l.run("update alert_candidates set status='superseded' where id=?", id);
+    if (reason === 'stale') {
+      l.run('update source_checks set created_at=? where program_id=?', iso(-20), program);
+      l.run('update program_alert_states set last_checked_at=? where program_id=?', iso(-20), program);
+    }
+    for (const dryRun of [true, false]) {
+      const result = await l.api(path, { dryRun });
+      assert.equal(result.recipients, 0);
+      assert.ok(result.blockedReason);
+    }
+    await l.deliver();
+    assert.equal(l.mail.length, 0);
+  });
+}
+
+test('manual deadline respects opening-only and deadline preferences', async t => {
+  const { l, path, id } = await manualCandidate(t);
+  l.run("update alert_candidates set candidate_type='deadline',summary=? where id=?", 'Detected signal: ' + date(2) + '.', id);
+  l.run("update program_alert_states set status='deadline',review_decision='Deadline Candidate' where program_id=?", program);
+  const preview = await l.api(path, { dryRun: true });
+  assert.equal(preview.recipients, 0);
+  await l.api(path, { dryRun: false });
+  assert.equal(l.mail.length, 0);
+  l.run("update watch_requests set send_timing='openAndDeadline' where workspace_id='manual'");
+  await l.api(path, { dryRun: false });
+  assert.equal(l.mail.length, 1);
+  assert.match(l.mail[0].subject, /deadline/i);
+});
+
+test('manual candidate preview stays silent and authorized send delivers once', async t => {
+  const { l, path } = await manualCandidate(t);
+  await l.api(path, { dryRun: true });
+  assert.equal(l.mail.length, 0);
+  await l.api(path, { dryRun: false });
+  await l.cron();
+  assert.equal(l.mail.length, 1);
+  await verifyMail(l, l.mail[0], 'watched_program_alert');
+});

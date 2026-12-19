@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import worker, { runProactiveDelivery, classifySourceText, confirmedOpeningStop, buildReadinessItem } from '../workers/applyfirst-watch-worker.js';
+import { allowsProgramEmail, confirmationKey, timingConfirmationKey } from '../src/confirmed-watch.js';
+import { opportunities } from '../src/opportunities.js';
+import { programNotice } from '../src/notification-status.js';
+
+const db = new DatabaseSync(':memory:');
+for (const file of readdirSync('cloudflare/d1').filter(f => f.endsWith('.sql')).sort()) {
+  db.exec(readFileSync('cloudflare/d1/' + file, 'utf8'));
+}
+const seed = execFileSync(process.execPath, ['scripts/export-d1-watch-seed.mjs'], {
+  encoding: 'utf8', maxBuffer: 8_000_000,
+});
+db.exec(seed);
+const env = { DB: { batch: statements => statements.map(stmt => stmt.run()), prepare(sql) {
+  const stmt = db.prepare(sql);
+  let args = [];
+  return {
+    bind(...values) { args = values; return this; },
+    all: () => ({ results: stmt.all(...args) }),
+    first: () => stmt.get(...args),
+    run: () => stmt.run(...args),
+  };
+} } };
+const reviewed = opportunities.filter(p => p.requiresConfirmation);
+assert.equal(reviewed.length, 18);
+for (const p of reviewed) {
+  assert.ok(db.prepare(`select 1 from program_delivery_catalog where program_id=?
+    and delivery_enabled=1 and verified=1 and monitoring_ready=1`).get(p.id), p.id);
+  const program = { ...p, programId: p.id, verified: true, status: 'open' };
+  const recipient = { workspaceId: 'w', consentAt: '2026-12-01', contactMethod: 'email' };
+  const watch = { isWatching: true, confirmationKey: confirmationKey(p.id) };
+  const allowed = (r = {}, w = {}, date = '2026-12-19', verified = true) =>
+    allowsProgramEmail(program, { ...recipient, ...r }, { ...watch, ...w }, { currentStatusVerified: verified }, date);
+  assert.ok(allowed(), p.id);
+  for (const r of [{ workspaceId: '' }, { consentAt: null }, { contactMethod: 'phone' }]) assert.ok(!allowed(r));
+  for (const w of [{ isWatching: false }, { confirmationKey: null }, { confirmationKey: 'old' }]) assert.ok(!allowed({}, w));
+  assert.ok(!allowed({}, {}, undefined, false));
+  if (p.id !== 'openai-openworks') assert.ok(!allowed({}, {}, '2027-04-01'));
+  if (p.classYears.includes('Freshman')) assert.ok(!allowed({ classYear: 'Senior' }));
+}
+const accessCode = 'AF-TEST-LOCAL';
+const hash = createHash('sha256').update('applyfirst-beta-workspace:' + accessCode).digest('hex');
+db.prepare("insert into beta_invitations(access_code_hash,code_label,status) values(?,'test','active')").run(hash);
+db.prepare("insert into beta_access_workspaces(id,access_code_hash) values('w',?)").run(hash);
+db.exec(`insert into watch_requests(id,workspace_id,email,notification_consent_at,send_timing,created_at)
+  values('r','w','test@example.invalid','2026-01-01','openOnly','2026-01-01')`);
+const id = 'openai-openworks';
+const readStatus = async () => {
+  const response = await worker.fetch(new Request('https://example.invalid/analytics/program-watches?code=' + accessCode), env);
+  const body = await response.json();
+  assert.ok(body.ok, JSON.stringify(body));
+  assert.ok(!JSON.stringify(body).includes('test@example.invalid'));
+  return body.emailStatus;
+};
+const subscription = await readStatus();
+assert.equal(subscription.active, true);
+assert.ok(subscription.readyIds.includes(id));
+assert.ok(!subscription.focusIds.includes(id));
+const program = reviewed.find(p => p.id === id);
+assert.equal(programNotice(program, subscription, false).label, 'Watch required');
+assert.equal(programNotice(program, subscription, true, false).action, 'confirm');
+assert.equal(programNotice(program, subscription, true, true).label, 'Watch email on');
+assert.equal(programNotice(program, null, true, true).label, 'Email unverified');
+assert.equal(programNotice(program, { ...subscription, readyIds: [] }, true, true).label, 'Monitoring only');
+assert.equal(programNotice(program, subscription, true, true, { relevance: 'not_eligible', relevanceSource: 'explicit' }).label, 'Opening alerts paused');
+const regular = opportunities.find(p => p.id === 'linkedin-first-play');
+assert.equal(programNotice(regular, { ...subscription, focusIds: [regular.id] }, false).label, 'My Focus match');
+const key = confirmationKey(id);
+const watch = (watching, eligibilityKey) => worker.fetch(new Request('https://example.invalid/analytics/program-watches', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ accessCode, programId: id, watching, eligibilityKey }),
+}), env);
+assert.equal((await watch(true)).status, 400);
+assert.equal((await watch(true, key)).status, 200);
+db.exec(`update program_delivery_catalog set delivery_enabled=0 where program_id!='openai-openworks';
+  update beta_program_watches set started_at='2026-01-01'`);
+const now = new Date().toISOString();
+db.prepare("update program_delivery_catalog set verified_at=? where program_id=?").run(now, id);
+db.prepare("update source_schedule_profiles set curated_status_reviewed_at=? where official_source_id=?").run(now, id + '-official');
+const plan = () => runProactiveDelivery(env, { force: true, dryRun: true });
+const active = await plan();
+assert.equal(active.results[0].entrySource, 'watched_program_alert', JSON.stringify(active));
+db.exec("update watch_requests set unsubscribed_at='2026-01-02'");
+const unsubscribed = await readStatus();
+assert.equal(unsubscribed.active, false);
+assert.equal(programNotice(program, unsubscribed, true, true).action, 'activate');
+assert.equal((await plan()).eligibleRecipients, 0);
+db.exec("update watch_requests set unsubscribed_at=null, notification_consent_at=null");
+assert.equal((await readStatus()).active, false);
+assert.equal((await plan()).eligibleRecipients, 0);
+db.exec("update watch_requests set notification_consent_at='2026-01-01'");
+db.exec("update beta_program_watches set eligibility_key=null");
+assert.equal((await plan()).eligibleRecipients, 0);
+assert.equal((await runProactiveDelivery(env, { dryRun: true, force: true, onboardingOnly: true })).eligibleRecipients, 0);
+assert.equal((await watch(true, key)).status, 200);
+const updateFocus = async watchedProgramIds => {
+  const response = await worker.fetch(new Request('https://example.invalid/watch', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      accessCode, email: 'test@example.invalid', classYear: 'all', roleTrack: 'all',
+      sendTiming: 'openOnly', watchedProgramIds, matchingProgramIds: [id], savedProgramIds: [id],
+    }),
+  }), env);
+  const result = await response.json();
+  assert.equal(response.status, 201, JSON.stringify(result));
+  return result.programCount;
+};
+assert.equal(await updateFocus([]), 1, 'Focus edits must preserve explicit watches');
+assert.equal(db.prepare("select eligibility_key from beta_program_watches where workspace_id='w'").get().eligibility_key, key);
+assert.equal((await watch(false)).status, 200);
+assert.equal(await updateFocus([id]), 0, 'Stale form data must not resurrect a stopped watch');
+assert.equal(db.prepare("select eligibility_key from beta_program_watches where workspace_id='w'").get().eligibility_key, null);
+assert.equal((await plan()).eligibleRecipients, 0);
+assert.equal((await watch(true, key)).status, 200);
+assert.ok(db.prepare("select started_at from beta_program_watches where workspace_id='w'").get().started_at >= now);
+// Exercise the deployed SQL against an actual seeded, timing-only program.
+db.exec(seed);
+const pid = 'standard-chartered-spring-insight-2027-us';
+const source = db.prepare('select * from official_sources where program_id=?').get(pid);
+const due = new Date(Date.now() + 8 * 86400000).toLocaleDateString('en-US',
+  { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const text = source.program_name + ' applications are now open. Students are eligible. Apply now. Application deadline: ' + due;
+const analysis = classifySourceText(text, source);
+const until = confirmedOpeningStop(source, text, analysis, now);
+assert.ok(until);
+for (const bad of ['Applications are now open', text + ' Applications closed.', text + ' ' + text,
+  text.replace(due, 'December 1, 2000'), text.replace('Apply now', 'Sign up')]) {
+  assert.equal(confirmedOpeningStop(source, bad, analysis, now), null);
+}
+env.WATCH_ADMIN_TOKEN = 'fixture';
+env.AUTO_SEND_WATCHED_OPEN_ALERTS = 'true';
+env.PROACTIVE_DELIVERY_ENABLED = 'true';
+const headers = { authorization: 'Bearer fixture', 'content-type': 'application/json' };
+const monitored = async page => {
+  const savedFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(page, { headers: { 'content-type': 'text/html' } });
+    const run = await worker.fetch(new Request('https://example.invalid/watch/run', {
+      method: 'POST', headers, body: JSON.stringify({ force: true, programIds: [pid] }),
+    }), env);
+    const body = await run.json();
+    assert.equal(run.status, 200, JSON.stringify(body));
+    return body;
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+};
+const decision = () => db.prepare('select decision from program_delivery_readiness where program_id=?').get(pid).decision;
+db.prepare('update source_schedule_profiles set curated_status_reviewed_at=? where program_id=?').run(now, pid);
+const conflict = await monitored(text);
+assert.equal(conflict.checks[0].status, 'needs_review');
+assert.notEqual(decision(), 'watch_only');
+const oldReview = new Date(Date.now() - 50 * 86400000).toISOString();
+db.prepare('update source_schedule_profiles set curated_status_reviewed_at=? where program_id=?').run(oldReview, pid);
+const check = await monitored(text);
+// Ensure the Worker timestamp is in the past on SQLite's clock too.
+await new Promise(resolve => setTimeout(resolve, 30));
+assert.equal(decision(), 'watch_only', JSON.stringify(check));
+db.exec(seed);
+assert.equal(decision(), 'watch_only', 'reseed preserves current independent opening evidence');
+db.prepare('update program_delivery_catalog set delivery_enabled=0 where program_id!=?').run(pid);
+assert.equal((await plan()).eligibleRecipients, 0, 'no automatic Focus promotion');
+db.prepare(`insert into beta_program_watches(id,workspace_id,program_id,is_watching,started_at)
+  values('live','w',?,1,'2026-01-01')`).run(pid);
+assert.equal((await plan()).eligibleRecipients, 0, 'legacy Watch lacks eligibility confirmation');
+db.prepare("update beta_program_watches set eligibility_key=? where id='live'").run(timingConfirmationKey(pid));
+assert.equal((await readStatus()).watchOnlyIds.includes(pid), true);
+const livePlan = await plan();
+assert.equal(livePlan.results[0].entrySource, 'watched_program_alert', JSON.stringify(livePlan));
+assert.equal(livePlan.results[0].items[0].deadline, '');
+for (const statement of [
+  "update alert_candidates set status='pending_review'",
+  "update program_alert_states set status='closed'",
+  "update program_alert_states set last_checked_at='2000-01-01'",
+  "update official_sources set last_error_message='failed'",
+  "update program_delivery_catalog set verified=0",
+  "update program_delivery_catalog set delivery_enabled=0",
+  "update source_checks set confirmed_open_until='2000-01-01'",
+]) {
+  db.exec('savepoint blocked; ' + statement);
+  assert.notEqual(decision(), 'watch_only', statement);
+  assert.equal((await plan()).eligibleRecipients, 0);
+  const item = buildReadinessItem({ alertStatus: 'open', deliveryRoute: decision() });
+  assert.ok(item.needsAttention);
+  assert.match(item.action, /Email held/);
+  db.exec('rollback to blocked; release blocked');
+}
+const queueResponse = await worker.fetch(new Request('https://example.invalid/watch/readiness', { headers }), env);
+const queue = await queueResponse.json();
+assert.ok(queue.ok, JSON.stringify(queue));
+assert.equal(queue.total, db.prepare('select count(*) n from official_sources where enabled=1').get().n);
+const item = queue.groups.flatMap(group => group.items).find(row => row.programId === pid);
+assert.match(item.action, /explicit Watches only/);
+await monitored('Applications are now closed.');
+assert.notEqual(decision(), 'watch_only');
+assert.equal((await plan()).eligibleRecipients, 0);
+db.close();
+console.log('Confirmed Watch migration, seed, eligibility and dry-run checks passed.');

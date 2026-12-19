@@ -1,3 +1,5 @@
+import { confirmationKey } from './confirmed-watch.js';
+
 export const statusLabels = {
   open: 'Open Now',
   watching: 'Monitoring',
@@ -198,6 +200,14 @@ function hasActionableTimingValue(value) {
   return !nonActionablePatterns.some((pattern) => pattern.test(value));
 }
 
+export function canUseLiveTiming(opportunity, readiness = getMonitoringReadiness(opportunity)) {
+  return readiness.blockers.length === 1 && readiness.blockers[0] === 'Current cycle timing' &&
+    opportunity.status === 'watching' && opportunity.deliveryEnabled !== false &&
+    opportunity.confidence === 'high' && Boolean(opportunity.statusReviewedAt) &&
+    !opportunity.requiresConfirmation && Boolean(opportunity.eligibilitySummary) &&
+    opportunity.liveTimingEligible === true;
+}
+
 export function getMonitoringReadiness(opportunity) {
   const missing = [];
   const hasOfficialUrl = opportunity.url?.startsWith('https://');
@@ -206,8 +216,8 @@ export function getMonitoringReadiness(opportunity) {
   const hasDeadline = hasActionableTimingValue(opportunity.deadline);
   const verificationState = getVerificationState(opportunity);
   const monitorSignal = getMonitorSignal(opportunity);
-  const hasCurrentCycleTiming = Boolean(hasActionableWindow || hasDeadline);
-  const sendsUsefulAlerts = !['Scholarship / Funding', 'Conference / Travel Funding', 'Community / Prep Program'].includes(
+  const sendsUsefulAlerts = Boolean(opportunity.requiresConfirmation && confirmationKey(opportunity.id)) ||
+    !['Scholarship / Funding', 'Conference / Travel Funding', 'Community / Prep Program'].includes(
     opportunity.category,
   );
 
@@ -227,16 +237,16 @@ export function getMonitoringReadiness(opportunity) {
     missing.push('Official verification');
   }
 
-  const alertable =
-    hasOfficialUrl &&
-    hasCheckedDate &&
-    verificationState === 'verified' &&
-    hasCurrentCycleTiming &&
-    sendsUsefulAlerts &&
-    ['openNow', 'opensSoon', 'deadlineSoon', 'watching'].includes(monitorSignal.alertReadiness);
+  const blockers = [...missing];
+  if (!sendsUsefulAlerts) blockers.push('Category excluded');
+  if (!['openNow', 'opensSoon', 'deadlineSoon', 'watching'].includes(monitorSignal.alertReadiness)) {
+    blockers.push('Signal ' + monitorSignal.alertReadiness);
+  }
+  const alertable = blockers.length === 0;
 
   return {
     alertable,
+    blockers,
     status: alertable ? 'Monitoring Ready' : missing.length <= 2 ? 'Needs Setup' : 'Needs Confirmation',
     missing,
   };
@@ -628,6 +638,7 @@ export const opportunities = [
     statusReviewedAt: '2026-11-28T00:00:00.000Z',
     // Profiles cannot verify local attendance, practical experience or cohort commitments.
     deliveryEnabled: false,
+    requiresConfirmation: Boolean(confirmationKey(program.id)),
     why: program.experienceSummary,
     detailBasis: program.sourceNote,
     ...program,
@@ -662,7 +673,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'jane-street-fttp-2027-hkg',
@@ -695,7 +706,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'five-rings-qt-connect-2027-eu-uk',
@@ -725,7 +736,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'akuna-trading-sneak-peek-2027-may',
@@ -880,7 +891,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'kleiner-perkins-physical-ai-2027',
@@ -911,7 +922,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'neo-residency-student',
@@ -973,7 +984,8 @@ export const opportunities = [
       'Track Microsoft careers for Explore-specific role titles, prepare a freshman-friendly project story, and verify eligibility before sharing.',
     sourceNote:
       'Official Microsoft overview confirms Explore is for first- and second-year students and describes the U.S. program as a 12-week summer internship; current application posting and deadline still need cycle verification before alerts.',
-    lastChecked: '2026-08-22',
+    lastChecked: '2026-12-19',
+    statusReviewedAt: '2026-12-19T04:22:29.008Z',
   },
   {
     id: 'microsoft-discovery-program',
@@ -1336,7 +1348,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'virtu-womens-winternship-watch',
@@ -1742,20 +1754,19 @@ export const opportunities = [
     tags: ['Access & Prep', 'Technology', 'Business', 'Career coaching', 'First-generation students', 'Freshmen'],
     description:
       'MLT Ascend: Career Accelerator is an early-college coaching and career-exploration program for students interested in business or technology. Scholars build a professional toolkit, explore career interests, develop a peer and industry network, and receive structured programming designed to prepare them for later recruiting opportunities.',
-    eligibilitySummary:
-      'Recent high-school graduates enrolled in college and current freshmen graduating by Fall 2029, Spring 2030, or Summer 2030 may apply. Applicants must be U.S. citizens, permanent residents, or DACA participants; attend a four-year accredited institution; hold at least a 3.0 cumulative college GPA; and identify with low-to-moderate-income and/or first-generation experiences or inequitable access to career resources. All majors are accepted.',
+    eligibilitySummary: 'Enrolled recent high school graduates or freshmen graduating in fall 2029, spring 2030 or summer 2030. US citizen, permanent resident or DACA participant. Four-year degree plans, 3.0 college GPA, business or technology interest, commitment to the MLT mission, experience with inequitable access to career resources, interest in Career Prep and monthly participation required.',
     experienceSummary:
       'Virtual monthly assignments and required seminars, personalized coaching, peer and industry connections, and career exploration. Successful completion may lead to preferred admission to MLT Career Prep. The program begins January 27, 2027.',
-    detailBasis:
-      'Current official MLT Ascend application page, reviewed November 2, 2026.',
+    detailBasis: 'The MLT application confirms the final review deadline and participation requirements.',
     why:
       'A strong freshman-specific bridge into business and technology careers for students who may not yet have access to established professional networks or recruiting preparation.',
     prep:
       'Apply before January 4 and prepare a current resume, college transcript, examples of academic performance and initiative, and a clear explanation of your business or technology interests and connection to MLT’s mission.',
     sourceNote:
       'The official application confirms freshman and recent-high-school-graduate eligibility, all-major access, virtual monthly requirements, the January 27 start, possible preferred admission to Career Prep, and the January 4 deadline.',
-    lastChecked: '2026-11-02',
-    statusReviewedAt: '2026-11-02T17:24:00.000Z',
+    lastChecked: '2026-12-19',
+    statusReviewedAt: '2026-12-19T04:22:29.008Z',
+    requiresConfirmation: true,
   },
   {
     id: 'loreal-usa-fellowship-2027',
@@ -1865,30 +1876,28 @@ export const opportunities = [
     discoveryScope: 'core',
     classYears: ['Sophomore'],
     timing: 'Summer',
-    status: 'watching',
+    status: 'expectedSoon',
     confidence: 'high',
-    funding: 'Stipend',
+    funding: '$5,000 residency stipend',
     location: 'Virtual',
     url: 'https://tech.seo-usa.org/',
     previousUrl: '',
-    openDate: 'Watch January for the next core program cycle; 2026 applications ran January through March',
-    deadline: '2026 application window ended in March; verify next-cycle deadline',
+    openDate: 'January 12, 2027',
+    deadline: 'March 1, 2027',
     tags: ['Sophomore', 'Interview prep', 'Technical training', 'Stipend'],
     description:
       'SEO Tech Developer is a technical training and career-prep program for sophomore CS and software engineering students.',
-    eligibilitySummary:
-      'Sophomore students in CS or software-engineering-related paths; next-cycle criteria should be confirmed.',
+    eligibilitySummary: 'US citizenship and programming experience required. Sophomores at accredited four-year US colleges and qualifying transfer students may apply. All majors considered. A GPA of 3.0 or higher is preferred.',
     experienceSummary:
       'Technical training, mentoring, interview preparation, and professional development with a listed stipend.',
-    detailBasis:
-      'Official SEO Tech Developer site lists 2026 timeline and eligibility; current text is previous-cycle context.',
+    detailBasis: 'The core application window is separate from the First-Year Academy window.',
     why:
       'A free intensive program for sophomore CS and software engineering students, with technical training, mentoring, interview prep, and a listed stipend.',
     prep:
       'Prepare resume, programming-language examples, and a story about why structured technical coaching will help you compete for stronger internships.',
-    sourceNote:
-      'Official site lists a January-March 2026 application timeline and sophomore eligibility criteria.',
-    lastChecked: '2026-08-18',
+    sourceNote: 'SEO lists January 12 through March 1, 2027. Its linked core form still points to the closed 2026 intake. Verify the new form before sending opening alerts.',
+    lastChecked: '2026-12-19',
+    statusReviewedAt: '2026-12-19T04:22:29.008Z',
   },
   {
     id: 'seo-tech-developer-first-year-academy',
@@ -1898,30 +1907,30 @@ export const opportunities = [
     discoveryScope: 'core',
     classYears: ['Freshman'],
     timing: 'Spring',
-    status: 'expectedSoon',
+    status: 'open',
     confidence: 'high',
     funding: 'Free',
     location: 'Virtual',
     url: 'https://tech.seo-usa.org/',
     previousUrl: '',
-    openDate: 'Watch November for the next first-year cycle; prior cycle opened November 12, 2025',
-    deadline: 'Verify current application close date',
+    openDate: 'December 14, 2026',
+    deadline: 'February 7, 2027',
     tags: ['Freshman', 'Python basics', 'Portfolio project', 'Training'],
     description:
       'SEO Tech Developer First-Year Academy helps first-year students build foundational programming and career readiness.',
-    eligibilitySummary:
-      'First-year students; exact next-cycle eligibility and deadline should be confirmed when applications reopen.',
+    eligibilitySummary: 'First-year college students interested in computer science. The summer phase is for graduates of the spring phase.',
     experienceSummary:
       'Two-part training structure with spring foundations and summer project or technical development work.',
-    detailBasis:
-      'Official SEO site describes the Academy; opening date is based on prior-cycle context until current dates post.',
+    detailBasis: 'The Academy section lists the December 14 to February 7 window and links to a 2027 form.',
     why:
       'A first-year pathway that helps students build foundational coding confidence and prepare for later technical programs before sophomore recruiting pressure arrives.',
-    prep:
-      'Use the fall to prepare a basic resume, list coursework or self-study, and get ready to explain your interest in computer science fundamentals.',
+    prep: 'Review the spring Python schedule and the summer project commitment.',
     sourceNote:
       'Official site describes a two-part first-year training program with spring and summer phases.',
-    lastChecked: '2026-08-18',
+    lastChecked: '2026-12-19',
+    applicationUrl: 'https://airtable.com/appJ31tt47KUl44kV/pag19PqUspwn3q16r/form',
+    requiresConfirmation: true,
+    statusReviewedAt: '2026-12-19T04:22:29.008Z',
   },
   {
     id: 'headstart-fellowship-watch',
@@ -2150,7 +2159,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'jane-street-focus-watch',
@@ -2241,7 +2250,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'jane-street-jsip-watch',
@@ -2612,41 +2621,38 @@ export const opportunities = [
     organization: 'Develop for Good',
     category: 'Fellowship',
     classYears: ['All class years'],
-    timing: 'Winter',
-    status: 'watching',
-    confidence: 'high',
+    timing: 'Summer',
+    status: 'verifyManually',
+    confidence: 'needsReview',
     funding: 'Free; student grants available',
     location: 'Virtual',
     programModel: 'cohort',
     weeklyCommitment: '5-10 hrs/week',
     url: 'https://www.developforgood.org/for-students',
     previousUrl: '',
-    openDate: 'Winter 2027 applications closed September 19, 2026; the batch begins October 25-31',
-    deadline: 'Next student volunteer application deadline has not been posted',
+    openDate: 'Opening unconfirmed',
+    deadline: 'March 27, 2027',
     tags: ['Civic tech', 'Software engineering', 'Product Management', 'Design', 'Nonprofit'],
-    description:
-      'Develop for Good places technology students on 16-week virtual nonprofit projects where designers, engineers, product managers, and technical/design managers build real products for social-impact clients. The Winter 2027 batch runs from late October 2026 through February 2027 with 5-10 hours per week expected.',
+    description: 'Students work on nonprofit technology projects in design, engineering and project management.',
     eligibilitySummary:
       'University students, recent graduates with less than 2 years of general full-time work experience, bootcamp students, international students, and students on temporary leave can apply.',
     experienceSummary:
       'Students practice product, UX/UI design, frontend/web engineering, AI tooling, stakeholder management, ambiguity, teamwork, and client communication while building portfolio case studies for nonprofits.',
-    detailBasis:
-      'The official Develop for Good student page confirms the Winter 2027 timeline and shows that its September 19 student application deadline has passed.',
+    detailBasis: 'The Summer 2027 timeline lists March 27 as the student volunteer deadline.',
     why:
       'Strong internship-alternative for students who need real client/project experience and portfolio proof without waiting for a company offer.',
     prep:
       'Prepare a portfolio or project link for your chosen role, examples of ownership or teamwork, and monitor for the next 16-week batch.',
-    sourceNote:
-      'Official Develop for Good page confirms 16-week virtual projects, designer/engineer/manager roles, 5-10 hours per week, the passed September 19, 2026 deadline, and student cash grants for selected eligible students.',
-    lastChecked: '2026-10-04',
-    statusReviewedAt: '2026-10-04T14:40:33.036Z',
+    sourceNote: 'The official page links to an unavailable application form. Check for an active form before sending alerts.',
+    lastChecked: '2026-12-19',
+    statusReviewedAt: '2026-12-19T04:22:29.008Z',
   },
   {
     id: 'amazon-future-engineer-scholarship',
     name: 'Amazon Future Engineer Scholarship',
     organization: 'Amazon Future Engineer',
     category: 'Scholarship / Funding',
-    classYears: ['Freshman'],
+    classYears: [],
     timing: 'Winter',
     status: 'open',
     confidence: 'high',
@@ -2671,8 +2677,10 @@ export const opportunities = [
       'Choose the Software Development or Automation Engineering track and prepare transcripts, financial documentation, qualifying coursework or assessment plans, and a teacher recommendation before the January deadlines.',
     sourceNote:
       'Scholarship America lists the application as open through January 5, 2027 at 3:00 PM CT. Amazon lists the teacher recommendation deadline as January 8 and describes the potential paid internship as subject to eligibility and available positions.',
-    lastChecked: '2026-11-16',
-    statusReviewedAt: '2026-11-16T19:45:00.000Z',
+    lastChecked: '2026-12-19',
+    statusReviewedAt: '2026-12-19T04:22:29.008Z',
+    audienceLabel: 'US high school seniors',
+    deliveryEnabled: false,
   },
   {
     id: 'duolingo-thrive-program-watch',
@@ -2969,7 +2977,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'break-through-tech-sprinternship',
@@ -3032,7 +3040,7 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'true-ventures-fellowship-2027',
@@ -4031,14 +4039,14 @@ export const opportunities = [
     category: 'Conference / Travel Funding',
     classYears: ['All class years'],
     timing: 'Rolling',
-    status: 'deadlineSoon',
+    status: 'watching',
     confidence: 'high',
     funding: 'Travel support',
     location: 'Conference travel',
     url: 'https://women.acm.org/scholarships/',
     previousUrl: '',
     openDate: 'Six conference-date deadline groups run throughout the year',
-    deadline: 'December 15, 2026 for conferences occurring February 1-March 31, 2027',
+    deadline: 'February 15, 2027',
     tags: ['Research conference', 'CS research', 'Women in computing'],
     description:
       'ACM-W Research Conference Scholarships help students attend computing research conferences when travel funding is a barrier.',
@@ -4046,16 +4054,14 @@ export const opportunities = [
       'Students attending eligible research conferences; application timing depends on conference dates.',
     experienceSummary:
       'Travel-support funding for conference attendance, networking, and exposure to computing research communities.',
-    detailBasis:
-      'Current official ACM-W scholarship page lists six recurring deadline groups and the December 15, 2026 upcoming deadline.',
+    detailBasis: 'The February 15 deadline covers conferences from April 1 through May 31, 2027.',
     why:
       'Useful for students who want to attend research conferences before they have a large travel budget or strong academic network.',
     prep:
       'Pick the conference first, draft why attendance supports your path, and ask an advisor early for the support letter.',
-    sourceNote:
-      'Official ACM-W scholarship page lists December 15, 2026 as the upcoming deadline for February 1-March 31, 2027 conferences.',
-    lastChecked: '2026-11-16',
-    statusReviewedAt: '2026-11-16T20:00:00.000Z',
+    sourceNote: 'The latest official page snapshot lists a February 15 submission deadline. Conference dates are separate. Confirm eligibility and the relevant window.',
+    lastChecked: '2026-12-19',
+    statusReviewedAt: '2026-12-19T04:22:29.008Z',
   },
   {
     id: 'rewriting-the-code-community',
@@ -4219,6 +4225,7 @@ export const opportunities = [
   },
   {
     id: 'jpmorgan-ib-markets-insights',
+    liveTimingEligible: true,
     name: 'IB & Markets Insights Program',
     organization: 'JPMorganChase',
     category: 'Discovery Program',
@@ -4285,6 +4292,7 @@ export const opportunities = [
   },
   {
     id: 'rothschild-sophomore-leadership-program',
+    liveTimingEligible: true,
     name: 'Sophomore Leadership Program',
     organization: 'Rothschild & Co',
     category: 'Discovery Program',
@@ -4318,6 +4326,7 @@ export const opportunities = [
   },
   {
     id: 'perella-weinberg-advisory-prep-program',
+    liveTimingEligible: true,
     name: 'U.S. Advisory Prep Program',
     organization: 'Perella Weinberg Partners',
     category: 'Discovery Program',
@@ -4505,10 +4514,11 @@ export const opportunities = [
     editionReviewed: true,
     lastChecked: '2026-12-17',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    requiresConfirmation: true,
   },
   {
     id: 'pwc-engineer-your-career',
+    liveTimingEligible: true,
     name: 'Engineer Your Career',
     organization: 'PwC',
     category: 'Discovery Program',
@@ -4641,6 +4651,7 @@ export const opportunities = [
   },
   {
     id: 'standard-chartered-spring-insight-2027-us',
+    liveTimingEligible: true,
     name: 'Spring Insight Programme',
     organization: 'Standard Chartered',
     category: 'Discovery Program',
@@ -4672,7 +4683,9 @@ export const opportunities = [
     lastChecked: '2026-11-16',
     statusReviewedAt: '2026-11-16T20:00:00.000Z',
   },
-];
+].map(program => program.requiresConfirmation
+  ? { ...program, deliveryEnabled: Boolean(confirmationKey(program.id)) }
+  : program);
 
 export const monitoringOnlySources = [
   {
