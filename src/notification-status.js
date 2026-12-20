@@ -14,11 +14,14 @@ export function programNotice(program, email, watched, confirmed, evidence, atte
   const id = program.id;
   const result = (label, text, action) => ({ label, text, action });
   const liveOpening = email?.watchOnlyIds?.includes(id);
+  if (program.monitoringEnabled === false) {
+    return result('Alerts paused', 'You can save or watch this program. Emails are paused until the official form and dates are verified.');
+  }
   if (watched && !confirmed && (liveOpening || canUseLiveTiming(program))) {
     return result('Confirm eligibility', 'Confirm your eligibility for future verified opening alerts.', 'confirm');
   }
   if (!intakeAcceptsAlerts(id)) return result('Intake ended', 'Email alerts have ended for this intake.');
-  if (program.deliveryEnabled === false || program.monitoringEnabled === false ||
+  if (program.deliveryEnabled === false ||
       (email ? !email.readyIds.includes(id) : !getMonitoringReadiness(program).alertable)) {
     return result('Monitoring only', 'You can save or watch this program, but it cannot send email alerts yet.');
   }
@@ -33,6 +36,9 @@ export function programNotice(program, email, watched, confirmed, evidence, atte
     ? 'Your Watch is saved. Activate email to receive updates.'
     : 'Activate email for My Focus recommendations and Watch alerts.', 'activate');
   if (email.classConflicts.includes(id)) return result('Class year mismatch', 'Your active class year excludes this program.', 'settings');
+  if (watched && email.waitingForForm?.includes(id)) {
+    return result('Waiting for verification', 'Your Watch is saved. Email waits for a fresh check of the application form.');
+  }
   const cycle = inferProgramCycleKey(program);
   const year = cycle.match(/20\d\d/)?.[0];
   const eligibility = evaluateStudentDelivery({

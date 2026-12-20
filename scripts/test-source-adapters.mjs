@@ -33,6 +33,14 @@ assert.equal(checkIntake('acm-w-research-conference-scholarships',
   'February 15, 2027');
 
 const decemberCheck = new Date('2026-12-18T17:00:00Z');
+assert.equal(checkIntake('microsoft-explore-watch', 'Senior Software Engineer. Apply now.',
+  '2026-12-20', 'https://careers.microsoft.com/v2/global/en/job/123').result, 'Exact posting needed');
+assert.equal(checkIntake('perplexity-ai-expert-advisor-fellows',
+  'Recruiting is open now. Applications are closed.').result, 'Registration closed');
+assert.equal(checkIntake('perplexity-ai-expert-advisor-fellows', 'Apply now').reviewDecision, 'Manual Review');
+assert.equal(checkIntake('codepath-applied-ai-engineering', 'Apply now for Spring 2027').reviewDecision, 'Monitor Only');
+assert.equal(checkIntake('develop-for-good-student-projects', 'This form is currently unavailable!').suggestedStatus, 'watching');
+assert.equal(checkIntake('develop-for-good-student-projects', 'Applications are now open').reviewDecision, 'Manual Review');
 const sparSource = { program_id: 'spar-ai-safety-spring-2027' };
 const sparText = 'Spring 2027 fellow applications are open! Apply now. Apply by January 13. Sign up for updates.';
 assert.equal(classifySourceText(sparText, sparSource, decemberCheck).suggestedStatus, 'open');

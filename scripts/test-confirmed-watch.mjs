@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import worker, { runProactiveDelivery, classifySourceText, confirmedOpeningStop, buildReadinessItem } from '../workers/applyfirst-watch-worker.js';
-import { allowsProgramEmail, confirmationKey, timingConfirmationKey } from '../src/confirmed-watch.js';
+import { allowsProgramEmail, confirmationKey, timingConfirmationKey, needsLiveForm, intakeAcceptsAlerts } from '../src/confirmed-watch.js';
 import { opportunities } from '../src/opportunities.js';
 import { programNotice } from '../src/notification-status.js';
 
@@ -27,7 +27,21 @@ const env = { DB: { batch: statements => statements.map(stmt => stmt.run()), pre
   };
 } } };
 const reviewed = opportunities.filter(p => p.requiresConfirmation);
-assert.equal(reviewed.length, 18);
+for (const id of ['seo-tech-developer-core', 'microsoft-explore-watch', 'develop-for-good-student-projects',
+  'perplexity-ai-expert-advisor-fellows', 'amazon-future-engineer-scholarship',
+  'acm-w-research-conference-scholarships', 'codepath-applied-ai-engineering']) {
+  const route = db.prepare('select decision from program_delivery_readiness where program_id=?').get(id);
+  assert.ok(route && !['ready', 'watch_only'].includes(route.decision), id);
+}
+const ey = opportunities.filter(p => /expedition ey|exp\+/i.test(p.name));
+assert.equal(ey.length, 1);
+assert.equal(ey[0].discoveryScope, 'core');
+assert.equal(ey[0].status, 'expectedSoon');
+assert.ok(ey[0].tags.includes('EXP+'));
+assert.ok(!ey[0].openDate && !ey[0].deadline && !ey[0].applicationUrl);
+assert.equal(db.prepare("select enabled from official_sources where program_id='expedition-ey'").get().enabled, 0);
+assert.equal(db.prepare("select count(*) n from program_delivery_catalog where program_id='expedition-ey' and delivery_enabled=1").get().n, 0);
+assert.equal(reviewed.length, 21);
 for (const p of reviewed) {
   assert.ok(db.prepare(`select 1 from program_delivery_catalog where program_id=?
     and delivery_enabled=1 and verified=1 and monitoring_ready=1`).get(p.id), p.id);
@@ -36,12 +50,26 @@ for (const p of reviewed) {
   const watch = { isWatching: true, confirmationKey: confirmationKey(p.id) };
   const allowed = (r = {}, w = {}, date = '2026-12-19', verified = true) =>
     allowsProgramEmail(program, { ...recipient, ...r }, { ...watch, ...w }, { currentStatusVerified: verified }, date);
+  if (needsLiveForm(p.id)) {
+    assert.ok(!allowed(), 'catalog alone cannot confirm a form');
+    Object.assign(program, { statusEvidenceType: 'source_check', statusEvidenceAt: '2026-12-18T23:00Z',
+      latestResult: 'Verified application form' });
+    assert.ok(!allowed({}, {}, '2026-12-19T23:00Z'));
+  }
   assert.ok(allowed(), p.id);
   for (const r of [{ workspaceId: '' }, { consentAt: null }, { contactMethod: 'phone' }]) assert.ok(!allowed(r));
   for (const w of [{ isWatching: false }, { confirmationKey: null }, { confirmationKey: 'old' }]) assert.ok(!allowed({}, w));
   assert.ok(!allowed({}, {}, undefined, false));
-  if (p.id !== 'openai-openworks') assert.ok(!allowed({}, {}, '2027-04-01'));
+  if (p.id !== 'openai-openworks') assert.ok(!allowed({}, {}, '2027-09-01'));
   if (p.classYears.includes('Freshman')) assert.ok(!allowed({ classYear: 'Senior' }));
+}
+for (const [id, stop] of [
+  ['headstart-fellowship-watch', '2026-12-28T04:59Z'],
+  ['akuna-trading-sneak-peek-2027-may', '2027-05-24'],
+  ['akuna-trading-sneak-peek-2027-august', '2027-08-16'],
+]) {
+  assert.ok(intakeAcceptsAlerts(id, Date.parse(stop) - 1));
+  assert.ok(!intakeAcceptsAlerts(id, stop));
 }
 const accessCode = 'AF-TEST-LOCAL';
 const hash = createHash('sha256').update('applyfirst-beta-workspace:' + accessCode).digest('hex');

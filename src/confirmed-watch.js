@@ -2,7 +2,23 @@
 // the confirmation version when requirements change. Times are exclusive
 // delivery stops, not advertised deadlines. For date-only deadlines stop
 // at the start of that UTC date. Rolling intake still requires live evidence.
+export const akunaSessions = [
+  'akuna-trading-sneak-peek-2027',
+  'akuna-trading-sneak-peek-2027-may',
+  'akuna-trading-sneak-peek-2027-august',
+];
+export const akunaForms = new Map([
+  [akunaSessions[1], { job: 8011686, title: 'Trading Sneak Peek Program: May 2027 (Reaching Women+)' }],
+  [akunaSessions[2], { job: 8011610, title: 'Trading Sneak Peek Program: August 2027' }],
+]);
+export const headstartId = 'headstart-fellowship-watch';
+export const needsLiveForm = id => id === headstartId || akunaForms.has(id);
+
 const stops = new Map([
+  [headstartId, '2026-12-28T04:59Z'],
+  // Session starts bound delivery even if the undated forms stay online.
+  [akunaSessions[1], '2027-05-24'],
+  [akunaSessions[2], '2027-08-16'],
   ['seo-tech-developer-first-year-academy', '2027-02-07'],
   ['mlt-ascend-career-accelerator-2027', '2027-01-05T05:00Z'],
   ['openai-openworks', null],
@@ -36,7 +52,14 @@ export function intakeAcceptsAlerts(id, now = Date.now()) {
   return !stop || new Date(now).getTime() < Date.parse(stop);
 }
 
+export function hasLiveForm(program, now = Date.now()) {
+  const age = new Date(now).getTime() - Date.parse(program.statusEvidenceAt);
+  return program.statusEvidenceType === 'source_check' && program.status === 'open' &&
+    program.latestResult === 'Verified application form' && age >= 0 && age < 86400000;
+}
+
 export function allowsProgramEmail(program, recipient, relationship, copyState, now) {
+  if (needsLiveForm(program.programId) && (!hasLiveForm(program, now) || relationship.sessionConflict)) return false;
   const key = program.deliveryRoute === 'watch_only'
     ? timingConfirmationKey(program.programId) : confirmationKey(program.programId);
   if (!key) return true;

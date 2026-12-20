@@ -1,4 +1,4 @@
-import { confirmationKey } from './confirmed-watch.js';
+import { akunaForms, confirmationKey } from './confirmed-watch.js';
 
 export const statusLabels = {
   open: 'Open Now',
@@ -229,7 +229,8 @@ export function getMonitoringReadiness(opportunity) {
     missing.push('Last checked date');
   }
 
-  if (!hasActionableWindow && !hasDeadline) {
+  if (!hasActionableWindow && !hasDeadline && !(akunaForms.has(opportunity.id) &&
+      opportunity.requiresConfirmation && opportunity.status === 'open')) {
     missing.push('Current cycle timing');
   }
 
@@ -758,16 +759,16 @@ export const opportunities = [
     deadline: '',
     tags: ['Trading', 'Options'],
     description: 'Options trading workshops. Applying to one season rules out consideration for the other two this recruiting year.',
-    eligibilitySummary: 'BS, MS or PhD in a quantitative, engineering, economics or related discipline, graduating December 2027–July 2028. Strong math and trading interest required.',
+    eligibilitySummary: 'BS, MS or PhD in a quantitative, engineering, economics or related discipline, graduating December 2027–July 2028. Strong math and trading interest required. Confirm you can attend in Chicago and have not applied for another 2027 Sneak Peek session. Choose only one session group.',
     why: 'Options trading workshops. Applying to one season rules out consideration for the other two this recruiting year.',
     prep: 'Check the official eligibility and participation requirements before applying.',
     sourceNote: 'Options trading workshops. Applying to one season rules out consideration for the other two this recruiting year.',
-    detailBasis: 'Official program and intake review, December 17, 2026.',
+    detailBasis: 'The official application is accepting responses. No application deadline is published.',
     applicationUrl: 'https://akunacapital.com/careers/job/8011686/?gh_jid=8011686',
     editionReviewed: true,
-    lastChecked: '2026-12-17',
-    statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    lastChecked: '2026-12-20',
+    statusReviewedAt: '2026-12-20T02:18:00.000Z',
+    requiresConfirmation: true,
   },
   {
     id: 'akuna-trading-sneak-peek-2027-august',
@@ -789,16 +790,16 @@ export const opportunities = [
     deadline: '',
     tags: ['Trading', 'Options'],
     description: 'Options trading workshops. Applying to one season rules out consideration for the other two this recruiting year.',
-    eligibilitySummary: 'BS, MS or PhD in a quantitative, engineering, economics or related discipline, graduating December 2027–July 2028. Strong math and trading interest required.',
+    eligibilitySummary: 'BS, MS or PhD in a quantitative, engineering, economics or related discipline, graduating December 2027–July 2028. Strong math and trading interest required. Confirm you can attend in Chicago and have not applied for another 2027 Sneak Peek session. Choose only one session group.',
     why: 'Options trading workshops. Applying to one season rules out consideration for the other two this recruiting year.',
     prep: 'Check the official eligibility and participation requirements before applying.',
     sourceNote: 'Options trading workshops. Applying to one season rules out consideration for the other two this recruiting year.',
-    detailBasis: 'Official program and intake review, December 17, 2026.',
+    detailBasis: 'The official application is accepting responses. No application deadline is published.',
     applicationUrl: 'https://akunacapital.com/careers/job/8011610/?gh_jid=8011610',
     editionReviewed: true,
-    lastChecked: '2026-12-17',
-    statusReviewedAt: '2026-12-18T03:25:00.000Z',
-    deliveryEnabled: false,
+    lastChecked: '2026-12-20',
+    statusReviewedAt: '2026-12-20T02:18:00.000Z',
+    requiresConfirmation: true,
   },
   {
     id: 'codepath-applied-ai-engineering',
@@ -1933,37 +1934,70 @@ export const opportunities = [
     statusReviewedAt: '2026-12-19T04:22:29.008Z',
   },
   {
+    id: 'expedition-ey',
+    name: 'Expedition EY',
+    organization: 'EY',
+    category: 'Discovery Program',
+    discoveryScope: 'core',
+    classYears: ['Freshman', 'Sophomore'],
+    audienceLabel: 'First- and second-year students, including community college students',
+    timing: 'Spring',
+    status: 'expectedSoon',
+    confidence: 'needsReview',
+    funding: 'Not listed yet',
+    location: 'Not listed yet',
+    url: 'https://www.ey.com/en_us/careers/students-and-entry-level-professionals',
+    actionLabel: 'Explore EY Careers',
+    openDate: '',
+    deadline: '',
+    tags: ['EXP+', 'Leadership', 'Accounting', 'Business', 'Finance', 'Technology', 'Engineering',
+      'Sustainability', 'Mathematics', 'Statistics', 'Undeclared', 'Community college'],
+    description: 'Explore careers at EY and build professional skills. EXP+ is a related leadership pathway for current or aspiring sophomore leaders. The interest form and dates await confirmation.',
+    eligibilitySummary: 'EY welcomes first- and second-year students generally two or more years from graduation, including community college students and students who have not chosen a major.',
+    experienceSummary: 'Explore your interests across business, technology and related fields. EXP+ offers additional leadership development for sophomores.',
+    why: 'Explore potential career paths before choosing a major or specialization. Sophomores can also explore leadership through EXP+.',
+    prep: 'List the career paths you want to explore and questions for EY. Check the official interest form when it becomes available.',
+    detailBasis: 'The announcement lists January 18–February 5 for expressions of interest, March 1–26 for Expedition EY and April 5–16 for EXP+. The year and dates are unverified.',
+    sourceNote: 'The EY careers link is for background. The current interest form and cycle dates have not been verified.',
+    lastChecked: '2026-12-20',
+    monitoringEnabled: false,
+    deliveryEnabled: false,
+  },
+  {
     id: 'headstart-fellowship-watch',
     name: 'HeadStart Fellowship',
     organization: 'HeadStart Fellowship',
     category: 'Fellowship',
     classYears: ['Freshman', 'Sophomore'],
-    timing: 'Fall',
-    status: 'watching',
+    timing: 'Spring',
+    status: 'open',
+    requiresConfirmation: true,
     confidence: 'high',
     funding: 'Free',
     location: 'Virtual',
     url: 'https://www.headstartfellowship.com/fellowship',
     previousUrl: '',
-    openDate: 'Fall 2026 applications closed August 28, 2026',
-    deadline: 'Next cohort deadline has not been posted',
+    monitorUrl: 'https://apply.headstartfellowship.com/',
+    applicationUrl: 'https://apply.headstartfellowship.com/',
+    openDate: '',
+    deadline: 'December 27, 2026 at 11:59 PM EST',
     tags: ['Mentorship', 'Career prep', 'Underclassmen', 'Virtual'],
     description:
       'HeadStart Fellowship is a virtual underclassmen fellowship focused on mentorship, career preparation, and early recruiting confidence.',
     eligibilitySummary:
-      'Freshman and sophomore students; current Fall 2026 application page should be checked before applying.',
+      'Spring 2027 Fellows only. Incoming first- or second-year US undergraduates expecting four-year graduation from Fall 2028 through Fall 2030. Eligible community college and transfer students must meet the same graduation window. Mentor applications are separate.',
     experienceSummary:
       'Virtual mentorship and education-style programming for students preparing for technical opportunities.',
     detailBasis:
-      'The official HeadStart page still lists the Fall 2026 cycle and its August 28 deadline, which has passed.',
+      'The Spring 2027 application lists separate Fellow and Mentor eligibility.',
     why:
       'A mentorship and education-style fellowship that appears frequently in underclassmen opportunity lists as an early career preparation path.',
     prep:
-      'Join the reminder list and prepare a short interest statement plus a resume that shows technical curiosity before the next cohort opens.',
+      'Prepare your essays and a PDF resume for the Fellow application.',
     sourceNote:
-      'Official HeadStart Fellowship page still displays the Fall 2026 application and its August 28 close date; treat it as previous-cycle context until a new cohort is posted.',
-    lastChecked: '2026-10-04',
-    statusReviewedAt: '2026-10-04T14:40:33.036Z',
+      'Spring 2027 applications close December 27 at 11:59 PM Eastern. All applications are reviewed after the deadline.',
+    lastChecked: '2026-12-20',
+    statusReviewedAt: '2026-12-20T02:18:00.000Z',
   },
   {
     id: 'hack-diversity-fellowship-watch',
@@ -2629,6 +2663,7 @@ export const opportunities = [
     programModel: 'cohort',
     weeklyCommitment: '5-10 hrs/week',
     url: 'https://www.developforgood.org/for-students',
+    monitorUrl: 'https://form.jotform.com/222205224876150',
     previousUrl: '',
     openDate: 'Opening unconfirmed',
     deadline: 'March 27, 2027',

@@ -1,5 +1,8 @@
 import { appliedAiSearchAt, isAppliedAiLead } from './applied-ai-radar.js';
-import { allowsProgramEmail, confirmationKey, timingConfirmationKey } from '../src/confirmed-watch.js';
+import {
+  akunaForms, akunaSessions, allowsProgramEmail, confirmationKey, hasLiveForm,
+  headstartId, intakeAcceptsAlerts, needsLiveForm, timingConfirmationKey,
+} from '../src/confirmed-watch.js';
 import {
   buildDeliveryCopyState,
   buildDeliveryDedupeKey,
@@ -1390,17 +1393,22 @@ async function getProgramWatches(env, url) {
   ).bind(workspace.id).first();
   const catalog = await env.DB.prepare(
     `select c.program_id as id, class_years_json as years, role_tracks_json as tracks, priority,
-        readiness.decision as deliveryRoute
+        readiness.decision as deliveryRoute, state.status, state.result as latestResult,
+        state.last_checked_at as statusEvidenceAt, 'source_check' as statusEvidenceType
      from program_delivery_catalog c
      join program_delivery_readiness readiness on readiness.program_id = c.program_id
+     left join program_alert_states state on state.official_source_id = readiness.source_id
+       and state.program_id = c.program_id and state.last_checked_at > c.verified_at
      where readiness.decision in ('ready','watch_only')`,
   ).all();
   const readyIds = [];
+  const waitingForForm = [];
   const watchOnlyIds = [];
   const focusIds = [];
   const classConflicts = [];
   for (const row of catalog.results || []) {
     readyIds.push(row.id);
+    if (needsLiveForm(row.id) && !hasLiveForm(row)) waitingForForm.push(row.id);
     if (row.deliveryRoute === 'watch_only') watchOnlyIds.push(row.id);
     if (!subscription) continue;
     const classYears = parseJsonArray(row.years);
@@ -1423,7 +1431,7 @@ async function getProgramWatches(env, url) {
   return {
     ok: true,
     emailStatus: { active: Boolean(subscription), sendTiming: subscription?.sendTiming || '',
-      readyIds, focusIds, classConflicts, watchOnlyIds },
+      readyIds, focusIds, classConflicts, watchOnlyIds, waitingForForm },
     watches: (result.results || []).map(({ eligibilityKey, ...row }) => ({
       ...row, isWatching: Boolean(row.isWatching),
       confirmed: Boolean(row.isWatching && eligibilityKey &&
@@ -1444,6 +1452,15 @@ async function saveProgramWatch(env, body) {
   const key = body.watching && (confirmationKey(programId) || (body.eligibilityKey === timingKey ? timingKey : ''));
   if (key && body.eligibilityKey !== key) {
     throw httpError(400, 'Confirm the current program requirements before watching.');
+  }
+  if (body.watching && akunaSessions.includes(programId)) {
+    const conflict = await env.DB.prepare(
+      `select 1 from beta_program_watches where workspace_id=? and is_watching=1
+         and program_id in (?,?,?) and program_id != ?
+       union all select 1 from beta_application_attempts where workspace_id=?
+         and program_id in (?,?,?) limit 1`,
+    ).bind(workspace.id, ...akunaSessions, programId, workspace.id, ...akunaSessions).first();
+    if (conflict) throw httpError(409, 'Only one Akuna Sneak Peek session is allowed per recruiting season.');
   }
   const now = new Date().toISOString();
   await env.DB.prepare(
@@ -4306,13 +4323,20 @@ function calculateSourceScheduleAfterCheck({ source, detectedStatus, analysis, c
   const profile = normalizeSourceScheduleProfile(source);
   const checkedDate = new Date(checkedAt);
   const currentPhase = determineSchedulePhase(profile, detectedStatus, checkedDate);
-  const intervalHours = getNextCheckIntervalHours(profile, {
+  const baseInterval = getNextCheckIntervalHours(profile, {
     phase: currentPhase,
     detectedStatus,
     confidence: analysis.suggestedConfidence,
     hasError: Boolean(errorMessage),
     activeWatchCount: numberOrZero(source.active_watch_count),
   });
+  let intervalHours = needsLiveForm(source.program_id) && intakeAcceptsAlerts(source.program_id, checkedAt)
+    ? Math.min(12, baseInterval) : baseInterval;
+  if (source.program_id === 'seo-tech-developer-core') {
+    // Daytime U.S. verification, not an assumed application opening time.
+    const checkAt = Date.parse('2027-01-12T17:00:00Z');
+    if (checkedDate < checkAt) intervalHours = Math.min(intervalHours, (checkAt - checkedDate) / 3600000);
+  }
   const nextCheckAt = addHours(checkedDate, intervalHours).toISOString();
   const nextDiscoveryAt = getNextDiscoveryAt(profile, currentPhase, checkedDate);
   const scheduleNote = buildScheduleNote(profile, {
@@ -8295,6 +8319,11 @@ function buildDeliveryRelationshipMap(recipient, inputs) {
     ensure(attempt.programId).applicationAttempts.push(attempt);
   }
 
+  // Recheck at send time, including legacy watches and concurrent updates.
+  const sessions = akunaSessions.map(id => relationships.get(id));
+  if (sessions.some(s => s?.applicationAttempts.length) || sessions.filter(s => s?.isWatching).length > 1) {
+    for (const session of sessions) if (session) session.sessionConflict = true;
+  }
   return relationships;
 }
 
@@ -9572,6 +9601,20 @@ async function readTextWithLimit(response, maxBytes) {
 }
 
 async function fetchOfficialSourceDocument(source, env) {
+  const form = akunaForms.get(source.program_id);
+  if (form) {
+    const endpoint = 'https://boards-api.greenhouse.io/v1/boards/akunacapital/jobs/' + form.job + '?questions=true';
+    const response = await fetchWithSourceTimeout(endpoint, env, 'application/json');
+    if (!response.ok) throw new Error('Akuna application returned HTTP ' + response.status);
+    const rawText = await readTextWithLimit(response, MAX_SOURCE_BYTES);
+    const job = JSON.parse(rawText);
+    const live = job.id === form.job && job.title === form.title &&
+      job.questions?.some(q => /duplicate applications will be rejected/i.test(q.label)) &&
+      /graduating between December 2027\s*[-–—]\s*July 2028/i.test(job.content) &&
+      /Chicago headquarters/i.test(job.content) && !/applications (?:are )?closed/i.test(job.content);
+    return { httpStatus: response.status, rawText,
+      normalizedText: live ? 'Verified form: ' + form.title : 'Akuna form needs verification' };
+  }
   const structuredRequest = buildStructuredSourceRequest(source);
 
   if (structuredRequest) {
@@ -9655,6 +9698,9 @@ async function fetchOfficialSourceDocument(source, env) {
   }
 
   const pageText = normalizePageText(rawText);
+  if (source.program_id === 'perplexity-ai-expert-advisor-fellows' && /"isFormClosed"\s*:\s*true/.test(rawText)) {
+    return { httpStatus: response.status, rawText, normalizedText: 'Applications are closed.' };
+  }
   const normalizedText = [structuredText, framerText, pageText]
     .filter(Boolean)
     .join(' ')
@@ -9768,12 +9814,42 @@ function classifySourceText(sourceText, source, referenceDate = new Date()) {
   const id = source.program_id;
   const page = sourceText.trim().replace(/\s+/g, ' ');
   const hold = reason => buildAnalysis(reason, 'watching', 'medium', 'Monitor Only', '', source, page, '');
-  if (id === 'microsoft-explore-watch' && /\/exploremicrosoft\/?(?:[?#].*)?$/i.test(source.url)) {
-    return hold('Exact posting needed');
-  }
-  if (id === 'develop-for-good-student-projects' && /summer 2027 batch timeline/i.test(page) &&
-      !/student (?:volunteer )?applications are (?:now )?open/i.test(page)) {
+  // Preserve expired-cycle evidence from the previous landing pages while
+  // the monitor switches to the intake forms. Never accept a landing-page CTA.
+  if ((id === headstartId && source.url === 'https://www.headstartfellowship.com/fellowship') ||
+      (id === 'develop-for-good-student-projects' && source.url === 'https://www.developforgood.org/for-students')) {
+    const prior = reconcileWithCuratedSourceStatus(classifySourcePageText(page, source, referenceDate),
+      page, source, referenceDate);
+    if (prior.reviewDecision === 'Manual Review' || prior.result === 'Deadline passed') return prior;
     return hold('Application form needs verification');
+  }
+  if (needsLiveForm(id)) {
+    if (!intakeAcceptsAlerts(id, referenceDate)) return hold('Intake ended');
+    const eligible = id === headstartId
+      ? source.url === 'https://apply.headstartfellowship.com/' &&
+        /spring 2027 headstart fellowship/i.test(page) && /fellows:.{0,300}fall 2028 and fall 2030/i.test(page) &&
+        /applications close on December 27th at 11:59 PM EST/i.test(page) &&
+        !/closed|no longer accepting|unavailable/i.test(page)
+      : page === 'Verified form: ' + akunaForms.get(id).title;
+    if (!eligible) return hold('Application form needs verification');
+    return buildAnalysis('Verified application form', 'open', 'high', 'Alert Candidate', 'opening',
+      source, page, id === headstartId ? 'December 27, 2026' : '');
+  }
+  if (id === 'perplexity-ai-expert-advisor-fellows') {
+    if (/applications are closed/i.test(page)) return hold('Registration closed');
+    return buildAnalysis('Verify pilot intake', 'verifyManually', 'needsReview', 'Manual Review', '', source, page, '');
+  }
+  if (id === 'codepath-applied-ai-engineering') return hold('Training course only');
+  if (id === 'microsoft-explore-watch') {
+    if (!/^https:\/\/(?:careers|apply\.careers)\.microsoft\.com\/.*\/jobs?\/\d+/i.test(source.url) ||
+        !/\bexplore microsoft\b/i.test(page.slice(0, 140)) || !/\bapply now\b/i.test(page)) {
+      return hold('Exact posting needed');
+    }
+    return buildAnalysis('Verify Explore posting', 'verifyManually', 'needsReview', 'Manual Review', '', source, page, '');
+  }
+  if (id === 'develop-for-good-student-projects') {
+    if (/unavailable|closed|summer 2027 batch timeline/i.test(page)) return hold('Application form needs verification');
+    return buildAnalysis('Verify volunteer intake', 'verifyManually', 'needsReview', 'Manual Review', '', source, page, '');
   }
   if (id === 'acm-w-research-conference-scholarships') {
     const due = page.match(/upcoming deadline:.{0,230}?submitted by ([a-z]+ \d{1,2}, 20\d{2})/i)?.[1];

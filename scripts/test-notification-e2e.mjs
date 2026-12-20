@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../workers/applyfirst-watch-worker.js';
 import capture from '../workers/applyfirst-capture-worker.js';
-import { confirmationKey } from '../src/confirmed-watch.js';
+import { akunaForms, akunaSessions, confirmationKey, headstartId } from '../src/confirmed-watch.js';
 
 // Real Worker handlers and migrations. The only external boundaries are
 // simulated source pages, Turnstile and a private in-memory provider.
@@ -276,6 +276,23 @@ test('eligibility, class year, explicit feedback, applications, unwatch, consent
   assert.deepEqual(l.mail.map(m => m.to).sort(), ['match@example.invalid', 'outside@example.invalid']);
 });
 
+test('Expedition EY remains silent for Watch and Focus while the interest form is unverified', async t => {
+  const l = lab(t);
+  l.db.exec(seed);
+  l.run("update official_sources set enabled=0 where program_id!='expedition-ey'");
+  const watcher = l.person('eywatch');
+  await watcher.watch(true, 'expedition-ey');
+  await watcher.activate();
+  await l.person('eyfocus').activate();
+  l.ageProfiles();
+  const { emailStatus, watches } = await watcher.status();
+  assert.ok(watches.some(w => w.programId === 'expedition-ey' && w.isWatching));
+  assert.ok(!emailStatus.readyIds.includes('expedition-ey'));
+  assert.ok(!emailStatus.focusIds.includes('expedition-ey'));
+  await l.cron();
+  assert.equal(l.mail.length, 0);
+});
+
 test('confirmed Watch requires per-intake confirmation and an active Watch', async t => {
   const l = lab(t);
   const id = 'openai-openworks';
@@ -291,6 +308,77 @@ test('confirmed Watch requires per-intake confirmation and an active Watch', asy
   await l.cron();
   assert.deepEqual(l.mail.map(m => m.to), [a.email]);
 });
+
+test('SEO schedules a January 12 check without treating Academy applications as Core openings', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-11T18:00:00Z') });
+  const l = lab(t);
+  const id = 'seo-tech-developer-core';
+  l.run('update official_sources set enabled=1 where program_id=?', id);
+  l.run('update program_delivery_catalog set delivery_enabled=1 where program_id=?', id);
+  l.pages.set('https://tech.seo-usa.org/', 'Submit your application from January 12, 2027 – March 1, 2027. Apply now. ' +
+    'SEO Tech Developer First-Year Academy is a separate program. Apply today. Applications are open from December 14, 2026 - February 7, 2027.');
+  const check = () => l.api('/watch/run', { force: true, programIds: [id], dryRun: false });
+  await check();
+  assert.equal(l.one('select next_check_at from source_schedule_profiles where program_id=?', id).next_check_at,
+    '2027-01-12T17:00:00.000Z');
+  t.mock.timers.setTime(Date.parse('2027-01-12T17:00:00Z'));
+  await check();
+  assert.equal(l.one('select status from program_alert_states where program_id=?', id).status, 'needs_review');
+  assert.equal(l.one('select count(*) n from alert_candidates').n, 0);
+});
+
+for (const id of [headstartId, ...akunaForms.keys()]) {
+  test(id + ' requires a live form, explicit Watch and eligible session', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-20T12:00:00Z') });
+    const l = lab(t);
+    const form = akunaForms.get(id);
+    const a = l.person('chosen');
+    const b = l.person('focus');
+    const c = l.person('conflict');
+    await a.watch(true, id);
+    await c.watch(true, id);
+    await a.activate();
+    await b.activate();
+    await c.activate({ classYear: form ? 'Freshman' : 'Senior' });
+    if (form) {
+      const other = akunaSessions.slice(1).find(s => s !== id);
+      const response = await l.request('/analytics/program-watches', {
+        accessCode: a.accessCode, programId: other, watching: true, eligibilityKey: confirmationKey(other),
+      });
+      assert.equal(response.status, 409);
+      await l.api('/analytics/application-attempts', {
+        accessCode: c.accessCode, programId: akunaSessions[0], appliedAt: iso(-1), cycleUnspecified: true,
+      });
+    }
+    l.ageProfiles();
+    l.run('update program_delivery_catalog set delivery_enabled=1 where program_id=?', id);
+    l.run('update official_sources set enabled=1 where program_id=?', id);
+    const url = form ? 'https://boards-api.greenhouse.io/v1/boards/akunacapital/jobs/' + form.job + '?questions=true'
+      : 'https://apply.headstartfellowship.com/';
+    const run = () => l.api('/watch/run', { force: true, programIds: [id], dryRun: false });
+    l.pages.set(url, form ? '{}' : 'Spring 2027 HeadStart Fellowship. Mentor applications are open.');
+    await run();
+    await l.deliver();
+    assert.equal(l.mail.length, 0);
+    assert.ok((await a.status()).emailStatus.waitingForForm.includes(id));
+    l.pages.set(url, form ? JSON.stringify({ id: form.job, title: form.title,
+      questions: [{ label: 'Duplicate applications will be rejected.' }],
+      content: 'Graduating between December 2027 – July 2028. Chicago headquarters' })
+      : 'Spring 2027 HeadStart Fellowship. Applications close on December 27th at 11:59 PM EST. Fellows: Fall 2028 and Fall 2030.');
+    await run();
+    assert.equal(l.one('select status from program_alert_states where program_id=?', id).status, 'open');
+    assert.equal(l.one('select next_check_at from source_schedule_profiles where program_id=?', id).next_check_at,
+      '2026-12-21T00:00:00.000Z');
+    assert.ok(!(await a.status()).emailStatus.waitingForForm.includes(id));
+    await l.deliver();
+    await l.deliver();
+    assert.deepEqual(l.mail.map(m => m.to), [a.email]);
+    assert.match(l.mail[0].subject, /open/i);
+    l.pages.set(url, form ? '{}' : 'Applications closed.');
+    await run();
+    assert.equal(l.one('select status from program_alert_states where program_id=?', id).status, 'watching');
+  });
+}
 
 test('provider failure retries once with valid links and no duplicate after recovery', async t => {
   const l = lab(t);

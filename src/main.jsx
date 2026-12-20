@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { confirmationKey, timingConfirmationKey } from './confirmed-watch.js';
+import { akunaSessions, confirmationKey, timingConfirmationKey } from './confirmed-watch.js';
 import { programNotice, timingDescription } from './notification-status.js';
 import { matchProgramToFocus } from '../workers/proactive-delivery.js';
 import './styles.css';
@@ -1828,6 +1828,16 @@ function App() {
   };
 
   const setOpportunityWatching = async (id, watching) => {
+    if (watching && akunaSessions.includes(id)) {
+      if (akunaSessions.some(session => applicationAttemptsByProgram[session]?.length)) {
+        window.alert('You already recorded a 2027 Akuna Sneak Peek application. Akuna accepts one session group per recruiting season.');
+        return false;
+      }
+      if (akunaSessions.some(session => session !== id && activeWatchIntentIdSet.has(session))) {
+        window.alert('Stop watching your other 2027 Akuna Sneak Peek session before choosing this one.');
+        return false;
+      }
+    }
     const opportunity = opportunityRecords.find((item) => item.id === id);
     const eligibilityKey = watching && opportunity
       ? confirmationKey(id) || (canUseLiveTiming(opportunity) || emailStatus?.watchOnlyIds?.includes(id)
