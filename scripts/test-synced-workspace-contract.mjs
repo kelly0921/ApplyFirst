@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import {
   createApplicationAttempt,
   loadBetaWorkspace,
+  watchReadiness,
   saveApplicationOutcome,
   saveBetaWorkspace,
   saveProgramEvidence,
@@ -107,6 +108,21 @@ try {
   const firstLoad = await loadBetaWorkspace(workerBaseUrl, accessCode);
   assert.equal(firstLoad.exists, false);
   assert.equal(firstLoad.invited, true);
+  // The Worker rejects Watch reads until the first workspace POST succeeds.
+  for (const state of ['idle', 'loading', 'new', 'creating']) {
+    assert.equal(watchReadiness(state), 'pending', state);
+  }
+  for (const state of ['createError', 'loadError', 'local']) {
+    assert.equal(watchReadiness(state), 'unavailable', state);
+  }
+  assert.deepEqual(
+    ['new', 'creating', 'createError', 'new', 'creating', 'synced']
+      .filter(state => watchReadiness(state) === 'ready'),
+    ['synced'],
+  );
+  for (const state of ['loaded', 'syncing', 'synced', 'syncError']) {
+    assert.equal(watchReadiness(state), 'ready', state);
+  }
 
   const expectedWorkspace = {
     savedIds: ['example-program'],

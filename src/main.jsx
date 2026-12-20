@@ -11,6 +11,7 @@ import { fetchJson, postJson } from './http';
 import {
   createApplicationAttempt,
   loadBetaWorkspace,
+  watchReadiness,
   saveApplicationOutcome,
   saveBetaWorkspace,
   saveProgramEvidence,
@@ -1503,11 +1504,15 @@ function App() {
     workspaceSyncState,
   ]);
 
-  const canLoadWatches = !cleanCaptureMode && canSyncWorkspace &&
-    ['loaded', 'new', 'syncing', 'synced', 'syncError'].includes(workspaceSyncState);
+  const readiness = !cleanCaptureMode && canSyncWorkspace
+    ? watchReadiness(workspaceSyncState) : 'unavailable';
+  const canLoadWatches = readiness === 'ready';
+  const checkingWatches = readiness === 'pending' ||
+    (canLoadWatches && ['idle', 'loading'].includes(programWatchState));
   useEffect(() => {
     if (!canLoadWatches) {
       setEmailStatus(null);
+      setProgramWatchState('idle');
       return;
     }
 
@@ -1556,7 +1561,8 @@ function App() {
     }
 
     const timer = window.setTimeout(() => {
-      setWorkspaceSyncState('syncing');
+      const creating = workspaceSyncState === 'new';
+      setWorkspaceSyncState(creating ? 'creating' : 'syncing');
       saveBetaWorkspace(
         getWorkerBaseUrl(activeWatchEndpoint),
         activeAccessCode,
@@ -1573,7 +1579,7 @@ function App() {
         .catch((error) => {
           logClientIssue('workspace_save', error, { view: activeView });
           setWorkspaceSyncError('Your latest changes did not sync. Retry before closing this page.');
-          setWorkspaceSyncState('syncError');
+          setWorkspaceSyncState(creating ? 'createError' : 'syncError');
         });
     }, 700);
 
@@ -1595,8 +1601,8 @@ function App() {
 
   const retryWorkspaceSync = () => {
     setWorkspaceSyncError('');
-    if (workspaceSyncState === 'syncError') {
-      setWorkspaceSyncState('loaded');
+    if (['createError', 'syncError'].includes(workspaceSyncState)) {
+      setWorkspaceSyncState(workspaceSyncState === 'createError' ? 'new' : 'loaded');
       return;
     }
     setWorkspaceSyncState('loading');
@@ -1851,7 +1857,7 @@ function App() {
         opportunity.programDuration, opportunity.weeklyCommitment].filter(Boolean).join('\n\n');
       if (!window.confirm(terms + '\n\nSelect OK to confirm you meet these requirements and want email alerts for this program. You also need an active email setup.')) return false;
     }
-    if (programWatchState === 'loading' || watchMutationState[id] === 'saving') return false;
+    if (checkingWatches || watchMutationState[id] === 'saving') return false;
     const wasWatching = activeWatchIntentIdSet.has(id);
 
     setWatchIntentProgramIds((currentIds) => (
@@ -2222,7 +2228,7 @@ function App() {
         />
       )}
       <main className="workspace">
-        {canSyncWorkspace && ['loadError', 'syncError'].includes(workspaceSyncState) ? (
+        {canSyncWorkspace && ['loadError', 'createError', 'syncError'].includes(workspaceSyncState) ? (
           <section className="workspace-sync-alert" role="alert" aria-label="Workspace sync issue">
             <div>
               <strong>Workspace Not Synced</strong>
@@ -2248,7 +2254,7 @@ function App() {
             </section>
             <AlertSetupPanel
               emailStatus={emailStatus}
-              checkingEmail={programWatchState === 'loading'}
+              checkingEmail={checkingWatches}
               onRetry={refreshWatches}
               alertPrefs={alertPrefs}
               setAlertPrefs={setAlertPrefs}
@@ -2454,7 +2460,7 @@ function App() {
                   watched={selectedOpportunity ? activeWatchIntentIdSet.has(selectedOpportunity.id) : false}
                   confirmed={confirmedWatches[selectedOpportunity?.id]}
                   onConfirm={() => setOpportunityWatching(selectedOpportunity.id, true)}
-                  watchMutationState={programWatchState === 'loading' ? 'loading' : watchMutationState[selectedOpportunity?.id]}
+                  watchMutationState={checkingWatches ? 'loading' : watchMutationState[selectedOpportunity?.id]}
                   onSave={() => selectedOpportunity && toggleSaved(selectedOpportunity.id)}
                   onToggleWatch={() => selectedOpportunity && setOpportunityWatching(
                     selectedOpportunity.id,

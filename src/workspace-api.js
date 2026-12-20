@@ -4,6 +4,14 @@ function encodeAccessCode(accessCode) {
   return encodeURIComponent(String(accessCode ?? '').trim());
 }
 
+// A new invitation has no workspace row until the first save completes.
+// Later background saves must not interrupt an existing Watch subscription.
+export function watchReadiness(syncState) {
+  if (['loaded', 'syncing', 'synced', 'syncError'].includes(syncState)) return 'ready';
+  if (['idle', 'loading', 'new', 'creating'].includes(syncState)) return 'pending';
+  return 'unavailable';
+}
+
 export function loadBetaWorkspace(workerBaseUrl, accessCode) {
   return fetchJson(`${workerBaseUrl}/workspace?code=${encodeAccessCode(accessCode)}`);
 }
