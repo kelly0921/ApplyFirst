@@ -1,5 +1,63 @@
 import assert from 'node:assert/strict';
 import captureWorker from '../workers/applyfirst-capture-worker.js';
+import { mountVerification } from '../src/verification.js';
+
+{
+  const widgets = [];
+  const removed = [];
+  const timers = new Set();
+  const clock = {
+    setTimeout(fn, delay) {
+      assert.equal(delay, 15000);
+      timers.add(fn);
+      return fn;
+    },
+    clearTimeout(fn) { timers.delete(fn); },
+  };
+  function tick() {
+    assert.equal(timers.size, 1);
+    const [fn] = timers;
+    timers.delete(fn);
+    fn();
+  }
+  const api = {
+    render: (_, options) => widgets.push(options),
+    remove: id => removed.push(id),
+  };
+  let result;
+  const start = () => mountVerification(api, {}, { action: 'waitlist' },
+    (...args) => { result = args; }, clock);
+  const stop = start();
+  tick();
+  assert.deepEqual(removed, [1]);
+  assert.equal(widgets[1].action, 'waitlist');
+  widgets[0].callback('stale');
+  assert.deepEqual(result, ['retrying', '']);
+  tick();
+  assert.deepEqual(result, ['error', 'stalled']);
+  assert.equal(timers.size, 0);
+  stop();
+  const cleanup = start();
+  const current = widgets[2];
+  current['before-interactive-callback']();
+  assert.equal(timers.size, 0);
+  current['after-interactive-callback']();
+  assert.equal(timers.size, 1);
+  current.callback('valid');
+  current['after-interactive-callback']();
+  assert.deepEqual(result, ['ready', 'valid']);
+  assert.equal(timers.size, 0);
+  current['expired-callback']();
+  assert.deepEqual(result, ['expired', '']);
+  tick();
+  widgets[3]['timeout-callback']();
+  assert.deepEqual(result, ['error', '110620']);
+  cleanup();
+  widgets[3].callback('late');
+  assert.deepEqual(result, ['error', '110620']);
+  assert.deepEqual(removed, [1, 2, 3, 4]);
+  assert.equal(timers.size, 0);
+}
 
 const originalFetch = globalThis.fetch;
 const savedRows = [];

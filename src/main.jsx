@@ -1,3 +1,4 @@
+import { mountVerification } from './verification';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { akunaSessions, confirmationKey, timingConfirmationKey } from './confirmed-watch.js';
@@ -589,12 +590,13 @@ function loadTurnstileScript() {
 }
 
 function getTurnstileErrorMessage(errorCode) {
+  if (errorCode === 'stalled') return 'Verification is taking longer than expected. Retry here without reloading.';
   if (errorCode === '110600' || errorCode === '110620') {
     return 'Verification timed out. Try again when you are ready to submit.';
   }
 
   if (errorCode === '110200') {
-    return 'Verification only works on the main ApplyFirst site. Open applyfirst-careers.pages.dev and try again.';
+    return 'Verification only works on the main ApplyFirst site. Open applyfirst.kellychen.dev and try again.';
   }
 
   if (errorCode.startsWith('2005')) {
@@ -614,7 +616,6 @@ function getTurnstileErrorMessage(errorCode) {
 
 function TurnstileVerification({ action, onTokenChange, resetKey = 0 }) {
   const containerRef = useRef(null);
-  const widgetIdRef = useRef(null);
   const callbackRef = useRef(onTokenChange);
   const [loadState, setLoadState] = useState(turnstileSiteKey ? 'loading' : 'missing');
   const [retryAttempt, setRetryAttempt] = useState(0);
@@ -634,59 +635,33 @@ function TurnstileVerification({ action, onTokenChange, resetKey = 0 }) {
     setErrorCode('');
     callbackRef.current('');
 
+    let dispose;
     loadTurnstileScript()
       .then((turnstile) => {
-        if (cancelled || !containerRef.current) {
-          return;
-        }
-
-        widgetIdRef.current = turnstile.render(containerRef.current, {
+        if (cancelled || !containerRef.current) return;
+        dispose = mountVerification(turnstile, containerRef.current, {
           sitekey: turnstileSiteKey,
           action,
           theme: 'light',
           size: 'flexible',
           retry: 'auto',
           'retry-interval': 5000,
-          callback: (token) => {
-            setLoadState('ready');
-            setErrorCode('');
-            callbackRef.current(token);
-          },
-          'expired-callback': () => {
-            setLoadState('expired');
-            callbackRef.current('');
-          },
-          'error-callback': (code) => {
-            setLoadState('error');
-            setErrorCode(String(code || ''));
-            callbackRef.current('');
-            return true;
-          },
+        }, (state, value) => {
+          setLoadState(state);
+          setErrorCode(state === 'error' ? value : '');
+          callbackRef.current(state === 'ready' ? value : '');
         });
       })
       .catch(() => {
-        if (!cancelled) {
-          setLoadState('error');
-          callbackRef.current('');
-        }
+        if (!cancelled) setLoadState('error');
       });
 
     return () => {
       cancelled = true;
-      if (widgetIdRef.current !== null && window.turnstile) {
-        window.turnstile.remove(widgetIdRef.current);
-      }
-      widgetIdRef.current = null;
-    };
-  }, [action, retryAttempt]);
-
-  useEffect(() => {
-    if (resetKey > 0 && widgetIdRef.current !== null && window.turnstile) {
-      window.turnstile.reset(widgetIdRef.current);
-      setLoadState('loading');
+      dispose?.();
       callbackRef.current('');
-    }
-  }, [resetKey]);
+    };
+  }, [action, retryAttempt, resetKey]);
 
   if (!turnstileSiteKey) {
     return <p className="form-helper form-error">Verification is unavailable. Please try again later.</p>;
@@ -694,6 +669,9 @@ function TurnstileVerification({ action, onTokenChange, resetKey = 0 }) {
 
   return (
     <div className="turnstile-verification" aria-live="polite">
+      {loadState === 'loading' && <p className="form-helper">Checking your browser…</p>}
+      {loadState === 'retrying' && <p className="form-helper">Restarting verification… Your entries are saved on this form.</p>}
+      {loadState === 'interactive' && <p className="form-helper">Complete the security check below.</p>}
       <div ref={containerRef} className="turnstile-widget" />
       {loadState === 'error' ? (
         <div className="turnstile-recovery" data-error-code={errorCode || undefined}>
@@ -703,7 +681,7 @@ function TurnstileVerification({ action, onTokenChange, resetKey = 0 }) {
           </button>
         </div>
       ) : null}
-      {loadState === 'expired' ? <p className="form-helper">Verification expired. Please complete it again.</p> : null}
+      {loadState === 'expired' ? <p className="form-helper">Verification expired. Checking again…</p> : null}
     </div>
   );
 }
@@ -6573,6 +6551,9 @@ function BetaAlertSystem({
         <p className="beta-alert-consent">
           By activating email, you agree to My Focus recommendations and alerts for programs you watch, including those outside your interests. Unsubscribe anytime.
         </p>
+        {captureEndpoint && email.trim() && !isSavedWatchSetupCurrent ? (
+          <TurnstileVerification action="waitlist" onTokenChange={setTurnstileToken} resetKey={turnstileResetKey} />
+        ) : null}
         <button
           className={setupButtonClassName}
           type="button"
@@ -6582,9 +6563,6 @@ function BetaAlertSystem({
         >
           {setupButtonLabel}
         </button>
-        {captureEndpoint && email.trim() && !isSavedWatchSetupCurrent ? (
-          <TurnstileVerification action="waitlist" onTokenChange={setTurnstileToken} resetKey={turnstileResetKey} />
-        ) : null}
         {submitState === 'submissionError' ? (
           <p className="form-helper form-error">Alerts were not activated. Try again.</p>
         ) : null}
