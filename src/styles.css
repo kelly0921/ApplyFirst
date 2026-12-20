@@ -1002,7 +1002,7 @@ a {
 .product-preview-gallery {
   display: grid;
   /* Each column follows its screenshot's width-to-height ratio. */
-  grid-template-columns: minmax(0, 1.44fr) minmax(0, 0.495fr);
+  grid-template-columns: minmax(0, 1.40239fr) minmax(0, 0.49801fr);
   gap: 14px;
 }
 
@@ -1010,7 +1010,7 @@ a {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  border: 1px solid rgba(23, 32, 51, 0.1);
+  outline: 1px solid rgba(23, 32, 51, 0.1);
   border-radius: 8px;
   background: #ffffff;
   box-shadow: 0 16px 34px rgba(45, 54, 74, 0.09);
@@ -1050,7 +1050,7 @@ a {
 
   .product-preview-status {
     display: grid;
-    grid-template-columns: 34.4% minmax(0, 1fr);
+    grid-template-columns: 35.51% minmax(0, 1fr);
     align-items: center;
   }
 

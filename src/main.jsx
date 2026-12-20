@@ -373,23 +373,23 @@ const testerSegmentOptions = [
 ];
 
 const landingExampleProgramIds = [
-  'capital-one-tech-summit',
-  'thrive-capital-summer-fellowship',
+  'seo-tech-developer-core',
+  'akuna-trading-sneak-peek-2027-may',
   'claude-corps-2027',
 ];
 
 const landingExamplePresentationById = {
-  'capital-one-tech-summit': {
+  'seo-tech-developer-core': {
     stage: 'Underclassman',
-    summary: 'Five-day technology discovery program for sophomores exploring engineering careers.',
+    summary: 'Sophomores build coding and interview skills through virtual training and a summer residency.',
   },
-  'thrive-capital-summer-fellowship': {
+  'akuna-trading-sneak-peek-2027-may': {
     stage: 'College',
-    summary: 'Paid startup and venture fellowship for current college students.',
+    summary: 'Explore options trading in Chicago. Akuna covers travel and housing for selected participants.',
   },
   'claude-corps-2027': {
     stage: 'New Grad / Early Career',
-    summary: 'Paid, 12-month full-time fellowship for applicants starting their careers.',
+    summary: 'Spend a year helping nonprofits use AI in a paid, full-time fellowship.',
   },
 };
 
@@ -2766,29 +2766,29 @@ function ProductPreviewSection() {
           <figure className="product-preview-main">
             <img
               src={programsScreenshot}
-              alt="ApplyFirst Programs page with search, filters, library snapshot, opportunity list, and selected program details."
-              width="3600"
-              height="2500"
+              alt="Programs filtered to Discovery Program, showing 55 of 109 Core programs and Akuna’s August Trading Sneak Peek."
+              width="4224"
+              height="3012"
               loading="lazy"
               decoding="async"
             />
             <figcaption>
               <strong>Program Library</strong>
-              <span>Search, filter, compare, and save high-signal student opportunities.</span>
+              <span>Filter the Core library by program type, then compare eligibility and save your picks.</span>
             </figcaption>
           </figure>
           <figure className="product-preview-status">
             <img
               src={programStatusMixScreenshot}
-              alt="Four Programs results showing one Deadline Soon label and three Open Now labels."
-              width="1191"
-              height="2406"
+              alt="Programs results labeled Opening Soon, Open Now, Monitoring, and Needs Confirmation."
+              width="1125"
+              height="2259"
               loading="lazy"
               decoding="async"
             />
             <figcaption>
               <strong>Status Signals</strong>
-              <span>See what is open, what to watch, and what has a deadline approaching.</span>
+              <span>See what’s open, what’s coming up, and what still needs confirmation.</span>
             </figcaption>
           </figure>
         </div>
@@ -2833,7 +2833,7 @@ function ProgramExampleSection({ opportunities: landingOpportunities }) {
               <p className="landing-program-card-summary">{presentation.summary}</p>
               <a
                 className="landing-program-source"
-                href={program.url}
+                href={program.applicationUrl || program.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={`Open the official source for ${program.name}`}
@@ -8170,7 +8170,8 @@ function getRecordTimingSignal(opportunity, monitorSignal) {
   }
 
   if (monitorSignal.alertReadiness === 'openNow') {
-    return `Open - ${openDate}`;
+    if (openDate) return `Open - ${openDate}`;
+    return deadline ? `Deadline - ${deadline}` : 'Check the official source for dates';
   }
 
   if (monitorSignal.alertReadiness === 'opensSoon') {
@@ -8182,7 +8183,7 @@ function getRecordTimingSignal(opportunity, monitorSignal) {
   }
 
   if (monitorSignal.alertReadiness === 'watching') {
-    return `Watch - ${openDate || opportunity.timing}`;
+    return /^watch\b/i.test(openDate) ? openDate : `Watch - ${openDate || opportunity.timing}`;
   }
 
   return `Prepare for ${opportunity.timing}`;
