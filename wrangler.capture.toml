@@ -3,12 +3,12 @@ main = "workers/applyfirst-capture-worker.js"
 compatibility_date = "2026-08-23"
 
 [vars]
-PUBLIC_APP_URL = "https://applyfirst-careers.pages.dev"
+PUBLIC_APP_URL = "https://applyfirst.kellychen.dev"
 ENABLE_OWNER_WAITLIST_NOTIFICATIONS = "true"
 ENABLE_WAITLIST_EMAIL_CONFIRMATION = "true"
 CAPTURE_FROM_NAME = "ApplyFirst"
-TURNSTILE_HOSTNAMES = "applyfirst-careers.pages.dev"
-CORS_ORIGIN = "https://applyfirst-careers.pages.dev"
+TURNSTILE_HOSTNAMES = "applyfirst-careers.pages.dev,applyfirst.kellychen.dev"
+CORS_ORIGIN = "https://applyfirst-careers.pages.dev,https://applyfirst.kellychen.dev"
 
 [[d1_databases]]
 binding = "DB"

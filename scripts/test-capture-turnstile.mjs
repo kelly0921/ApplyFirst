@@ -8,9 +8,9 @@ const sentEmails = [];
 
 const env = {
   TURNSTILE_SECRET: 'test-secret',
-  TURNSTILE_HOSTNAMES: 'applyfirst-careers.pages.dev',
-  CORS_ORIGIN: 'https://applyfirst-careers.pages.dev',
-  PUBLIC_APP_URL: 'https://applyfirst-careers.pages.dev',
+  TURNSTILE_HOSTNAMES: 'applyfirst-careers.pages.dev,applyfirst.kellychen.dev',
+  CORS_ORIGIN: 'https://applyfirst-careers.pages.dev,https://applyfirst.kellychen.dev',
+  PUBLIC_APP_URL: 'https://applyfirst.kellychen.dev',
   ENABLE_WAITLIST_EMAIL_CONFIRMATION: 'true',
   ENABLE_OWNER_WAITLIST_NOTIFICATIONS: 'true',
   OWNER_NOTIFY_EMAIL: 'owner@example.com',
@@ -174,17 +174,35 @@ async function run() {
   assert.equal(response.status, 403, 'unapproved hostnames must be rejected');
   assert.equal(savedRows.length, 0);
 
+  for (const origin of env.CORS_ORIGIN.split(',')) {
+    const preflight = await captureWorker.fetch(new Request('https://applyfirst-capture.example/waitlist', {
+      method: 'OPTIONS', headers: { Origin: origin },
+    }), env);
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), origin);
+    assert.equal(preflight.headers.get('Vary'), 'Origin');
+  }
+  for (const method of ['OPTIONS', 'POST']) {
+    const rejected = await captureWorker.fetch(new Request('https://applyfirst-capture.example/waitlist', {
+      method, headers: { Origin: 'https://applyfirst.kellychen.dev.example.org' },
+    }), env);
+    assert.equal(rejected.status, 403);
+    assert.equal(rejected.headers.has('Access-Control-Allow-Origin'), false);
+  }
   let verificationCount = 0;
   globalThis.fetch = async () => {
     verificationCount += 1;
     return Response.json(
       verificationCount <= 4
-        ? { success: true, action: 'waitlist', hostname: 'applyfirst-careers.pages.dev' }
+        ? { success: true, action: 'waitlist', hostname: verificationCount === 1 ? 'applyfirst.kellychen.dev' : 'applyfirst-careers.pages.dev' }
         : { success: false, 'error-codes': ['timeout-or-duplicate'] },
     );
   };
 
-  response = await captureWorker.fetch(waitlistRequest('single-use-token'), env);
+  const signup = waitlistRequest('single-use-token');
+  signup.headers.set('Origin', 'https://applyfirst.kellychen.dev');
+  response = await captureWorker.fetch(signup, env);
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'https://applyfirst.kellychen.dev');
   assert.equal(response.status, 200, 'a valid token should allow the existing handler');
   const acceptedPayload = await response.json();
   assert.equal(acceptedPayload.confirmationRequired, true);
@@ -215,7 +233,7 @@ async function run() {
   assert.equal(confirmationResponse.status, 303);
   assert.equal(
     confirmationResponse.headers.get('Location'),
-    'https://applyfirst-careers.pages.dev/?waitlist=confirmed#waitlist',
+    'https://applyfirst.kellychen.dev/?waitlist=confirmed#waitlist',
   );
   assert.ok(waitlistRows[0].emailConfirmedAt, 'confirmation must activate the waitlist row');
   assert.equal(sentEmails.length, 2, 'the owner should be notified only after the student confirms');

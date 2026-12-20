@@ -28,6 +28,10 @@ const BETA_ALERT_SOURCE_PREFIX = 'applyfirst-beta-email-alert';
 
 export default {
   async fetch(request, env) {
+    if (['OPTIONS', 'POST'].includes(request.method) && request.headers.has('Origin') &&
+        !allowedOrigin(request, env)) {
+      return jsonResponse(request, env, { ok: false, error: 'Origin not allowed.' }, 403);
+    }
     if (request.method === 'OPTIONS') {
       return new Response(null, {
         status: 204,
@@ -120,13 +124,17 @@ export default {
   },
 };
 
-function corsHeaders(request, env) {
+function allowedOrigin(request, env) {
   const origin = request.headers.get('Origin');
-  const allowOrigin = env.CORS_ORIGIN || origin || '*';
+  const allowed = String(env.CORS_ORIGIN || '').split(',').map(value => value.trim()).filter(Boolean);
+  return allowed.includes(origin) ? origin : null;
+}
 
+function corsHeaders(request, env) {
+  const allowOrigin = allowedOrigin(request, env);
   return {
     ...DEFAULT_CORS_HEADERS,
-    'Access-Control-Allow-Origin': allowOrigin,
+    ...(allowOrigin ? { 'Access-Control-Allow-Origin': allowOrigin } : {}),
   };
 }
 
