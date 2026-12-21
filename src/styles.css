@@ -333,6 +333,15 @@ a {
   gap: 2px;
 }
 
+.workspace-review {
+  flex-wrap: wrap;
+  width: min(100%, 960px);
+}
+
+.workspace-review div {
+  flex: 1 1 300px;
+}
+
 .workspace-sync-alert strong {
   color: var(--danger);
   font-size: 0.78rem;
@@ -504,7 +513,6 @@ a {
 }
 
 .landing-copy > span,
-.landing-panel-kicker span,
 .landing-grid article > span {
   color: var(--brand-accent);
   font-size: 0.78rem;
@@ -665,11 +673,10 @@ a {
   padding: clamp(18px, 2.2vw, 24px);
 }
 
-.landing-panel-kicker {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+.workspace-access {
+  min-width: 0;
+  scroll-margin-top: 24px;
+  gap: 13px;
 }
 
 .landing-panel h2 {
@@ -678,31 +685,33 @@ a {
   line-height: 1.12;
 }
 
-.landing-panel-kicker strong {
-  display: inline-flex;
-  min-height: 30px;
+.access-intro p,
+.access-new {
+  margin: 6px 0 0;
+  font-size: .88rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.access-divider {
+  display: flex;
   align-items: center;
-  border: 1px solid rgba(15, 127, 150, 0.18);
-  border-radius: 999px;
-  background: rgba(232, 250, 250, 0.86);
-  color: var(--green);
-  padding: 5px 10px;
-  font-size: 0.76rem;
-  font-weight: 900;
-  white-space: nowrap;
+  gap: 12px;
+  color: var(--muted);
+  font-size: .82rem;
+}
+
+.access-divider::before,
+.access-divider::after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  background: var(--line);
 }
 
 .invite-form {
   display: grid;
   gap: 12px;
-}
-
-.beta-access-form {
-  gap: 12px;
-  border: 1px solid rgba(15, 127, 150, 0.16);
-  border-radius: 16px;
-  background: rgba(247, 251, 251, 0.78);
-  padding: 12px;
 }
 
 .invite-entry {
@@ -783,17 +792,84 @@ a {
   opacity: 0.65;
 }
 
-.panel-waitlist-link {
-  justify-self: center;
-  color: var(--brand-accent);
-  font-size: 0.86rem;
-  font-weight: 880;
-  text-decoration: none;
+.workspace-access .access-email,
+.beta-access-form button {
+  min-height: 46px;
+  padding: 10px 12px;
+  gap: 9px;
+  border-radius: 11px;
+  font-size: .95rem;
+  box-shadow: none;
 }
 
-.panel-waitlist-link:hover {
+.workspace-access .access-email:hover {
+  background: #096c80;
+}
+
+.beta-access-form {
+  gap: 10px;
+  min-width: 0;
+}
+
+.beta-access-form label {
   color: var(--ink);
-  text-decoration: underline;
+  font-size: .93rem;
+}
+
+.beta-access-form input {
+  min-width: 0;
+  font-size: 1rem;
+  font-weight: 500;
+  border-radius: 10px;
+}
+
+.beta-access-form button {
+  color: #096c80;
+  background: white;
+  border: 1px solid #9cc9d2;
+}
+
+.beta-access-form button:hover {
+  background: var(--green-soft);
+}
+
+.landing-panel label.remember-device {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+  font-size: .84rem;
+  line-height: 1.4;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.remember-device input[type="checkbox"] {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 1px 0 0;
+  padding: 0;
+  cursor: pointer;
+  accent-color: var(--green);
+}
+
+.remember-device small {
+  display: block;
+  font-size: .78rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.access-new {
+  text-align: center;
+  margin: 0;
+  font-size: .84rem;
+}
+
+.access-new a {
+  color: #096c80;
+  font-weight: 800;
   text-underline-offset: 3px;
 }
 

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ApplyFirst | Access emails</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#eef3f7; color:#142a40; font:15px/1.45 Arial,sans-serif }
+  main { width:min(100%,670px); margin:auto; padding:22px 12px }
+  nav { display:flex; flex-wrap:wrap; gap:4px; align-items:center }
+  button { font:600 14px Arial; color:inherit; border:none; padding:10px 12px; border-radius:8px; background:none; cursor:pointer }
+  button[aria-pressed=true] { color:white; background:#142a40 }
+  #theme { margin-left:auto }
+  h1 { font-size:17px; margin:22px 4px 12px }
+  iframe { width:100%; display:block; border:none; border-radius:12px; box-shadow:0 2px 15px #14314a10; background:white; color-scheme:light }
+  p { text-align:center; font-size:13px; color:#536575 }
+  .dark { background:#0c1520; color:#e6edf3 }
+  .dark iframe { color-scheme:dark; background:#192939 }
+  .dark p { color:#bacbdb }
+  .dark button[aria-pressed=true] { background:#e6edf3; color:#142a40 }
+  @media(max-width:530px){main{padding:12px 7px} button{padding:9px 7px;font-size:13px}}
+</style>
+<main>
+  <nav aria-label="Email previews">
+    <button data-kind="invitation">Invitation</button>
+    <button data-kind="reminder">Reminder</button>
+    <button data-kind="recovery">Returning access</button>
+    <button id="theme">Dark mode</button>
+  </nav>
+  <h1></h1>
+  <iframe title="Sample email" sandbox="allow-same-origin"></iframe>
+  <p>Local preview only. The links and codes are inactive.</p>
+</main>
+<script type="module">
+  import { buildAccessEmail } from '../workers/access-emails.js';
+  const frame = document.querySelector('iframe');
+  const tabs = [...document.querySelectorAll('[data-kind]')];
+  const theme = document.querySelector('#theme');
+  let observer;
+  frame.onload = () => {
+    const body = frame.contentDocument.body;
+    observer?.disconnect();
+    observer = new ResizeObserver(() => { frame.style.height = body.offsetHeight + 'px'; });
+    observer.observe(body);
+  };
+  function render() {
+    const kind = tabs.find(tab => tab.dataset.kind === location.hash.slice(1))?.dataset.kind || 'invitation';
+    tabs.forEach(tab => tab.setAttribute('aria-pressed', tab.dataset.kind === kind));
+    const sample = 'https://applyfirst.example.invalid/';
+    const message = buildAccessEmail({
+      kind, firstName: 'Kelly', code: 'AF-SAMPLE-1234',
+      url: sample + (kind === 'recovery' ? '#recover=' : '#invite=') + 'a'.repeat(64),
+    });
+    document.querySelector('h1').textContent = message.subject;
+    frame.srcdoc = message.html.replace(sample + 'applyfirst-email-mark.png', '/applyfirst-email-mark.png')
+      .replace(/href="[^"]*"/g, 'aria-disabled="true"');
+  }
+  tabs.forEach(tab => tab.onclick = () => { location.hash = tab.dataset.kind; });
+  theme.onclick = () => {
+    theme.textContent = document.body.classList.toggle('dark') ? 'Light mode' : 'Dark mode';
+  };
+  window.addEventListener('hashchange', render);
+  render();
+</script>
+</html>

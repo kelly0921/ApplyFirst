@@ -16,6 +16,7 @@ import {
   needsFirstSetup,
   readWorkspaceData,
   loadBetaWorkspace,
+  mergeWorkspaceChanges,
   watchReadiness,
   canUseConfirmedLink,
   saveApplicationOutcome,
@@ -505,7 +506,7 @@ function logClientIssue(operation, error, details = {}) {
   let sessionId = '';
 
   try {
-    accessCode ||= window.sessionStorage.getItem(linkSessionKey) || window.localStorage.getItem(accessCodeStorageKey) || '';
+    accessCode ||= window.sessionStorage.getItem(linkSessionKey) || '';
     sessionId = window.sessionStorage.getItem(analyticsSessionStorageKey) || '';
   } catch {
     // Reporting still writes to the local console when browser storage is unavailable.
@@ -791,7 +792,7 @@ function compareOpportunities(a, b, sortMode) {
 
 // Link visits use the server workspace, never another user's browser cache.
 const noCache = { getItem: () => null, setItem() {}, removeItem() {} };
-function App({ linkSession = '', onExit, manual = false }) {
+function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvitation = false }) {
   const storage = () => linkSession ? noCache : window.localStorage;
   const cleanCaptureMode = !linkSession && isCleanCaptureMode();
   const privacyViewRequested = isPrivacyViewRequested();
@@ -800,34 +801,9 @@ function App({ linkSession = '', onExit, manual = false }) {
   const activeContributionEndpoint = cleanCaptureMode ? '' : contributionEndpoint;
   const activeAlertEndpoint = cleanCaptureMode ? '' : alertEndpoint;
   const activeWatchEndpoint = cleanCaptureMode ? '' : watchEndpoint;
-  const [activeView, setActiveView] = useState(() => linkSession ? 'alerts' : getInitialView());
-  const [hasAccess, setHasAccess] = useState(() => {
-    if (linkSession || manual) return Boolean(linkSession);
-    try {
-      if (cleanCaptureMode) {
-        return true;
-      }
-
-      const storedAccessCode = normalizeInviteCode(storage().getItem(accessCodeStorageKey));
-      return storage().getItem(accessStorageKey) === 'granted' && (
-        inviteCodes.includes(storedAccessCode) || isWorkspaceInviteCode(storedAccessCode)
-      );
-    } catch {
-      return false;
-    }
-  });
-  const [activeAccessCode, setActiveAccessCode] = useState(() => {
-    if (linkSession || manual) return linkSession;
-    try {
-      if (cleanCaptureMode) {
-        return '';
-      }
-
-      return normalizeInviteCode(storage().getItem(accessCodeStorageKey));
-    } catch {
-      return '';
-    }
-  });
+  const [activeView, setActiveView] = useState(() => firstInvitation ? 'alerts' : getInitialView());
+  const [hasAccess, setHasAccess] = useState(Boolean(linkSession) || cleanCaptureMode);
+  const [activeAccessCode, setActiveAccessCode] = useState(linkSession);
   const [query, setQuery] = useState(() => getInitialSearchQuery());
   const [discoveryScope, setDiscoveryScope] = useState('core');
   const [category, setCategory] = useState('all');
@@ -979,8 +955,12 @@ function App({ linkSession = '', onExit, manual = false }) {
   const [workspaceSyncState, setWorkspaceSyncState] = useState('idle');
   const [workspaceSyncError, setWorkspaceSyncError] = useState('');
   const [workspaceRetryKey, setWorkspaceRetryKey] = useState(0);
-  const lastWorkspaceSnapshotRef = useRef('');
-  const initialWorkspaceRef = useRef(null);
+  const workspaceBase = useRef(null);
+  const latestWorkspace = useRef(null);
+  const [syncReview, setSyncReview] = useState(null);
+  const [alertRevision, setAlertRevision] = useState('');
+  const acceptedAlertRevision = useRef('');
+  const [refreshWorkspace, setRefreshWorkspace] = useState(false);
   // Keep the verified contact separate from the public form and the workspace snapshot.
   const [signupPrefill, setSignupPrefill] = useState(null);
   const [welcomeComplete, setWelcomeComplete] = useState(false);
@@ -1251,22 +1231,29 @@ function App({ linkSession = '', onExit, manual = false }) {
     );
   };
 
-  const hydrateWorkspaceState = (state = {}, prefill = null, welcomePending = false) => {
-    setSavedIds(normalizeStoredIds(state.savedIds));
-    setWatchIntentProgramIds(normalizeStoredIds(state.watchIntentProgramIds));
-    setAlertPrefs(applySignupDefaults({
-      ...defaultAlertPrefs,
-      ...(state.alertPrefs && typeof state.alertPrefs === 'object' ? state.alertPrefs : {}),
-    }, prefill));
-    setSignupPrefill(prefill);
-    setBetaAlertSetup(state.betaAlertSetup && typeof state.betaAlertSetup === 'object' ? state.betaAlertSetup : null);
-    setWaitlistIntent(state.waitlistIntent && typeof state.waitlistIntent === 'object' ? state.waitlistIntent : null);
-    setOnboardingProgress({
-      ...defaultOnboardingProgress,
-      ...(state.onboardingProgress && typeof state.onboardingProgress === 'object' ? state.onboardingProgress : {}),
-      welcomePending,
-    });
-    setBetaOutcome(state.betaOutcome && typeof state.betaOutcome === 'object' ? state.betaOutcome : null);
+  const workspaceFrom = payload => {
+    if (!Number.isSafeInteger(payload.revision) || !payload.alertRevision) throw new Error('Missing workspace revision.');
+    const state = payload.state || {};
+    return {
+      savedIds: normalizeStoredIds(state.savedIds),
+      watchIntentProgramIds: normalizeStoredIds(state.watchIntentProgramIds),
+      alertPrefs: applySignupDefaults({ ...defaultAlertPrefs, ...state.alertPrefs }, payload.prefill),
+      betaAlertSetup: state.betaAlertSetup ?? null,
+      waitlistIntent: state.waitlistIntent ?? null,
+      onboardingProgress: { ...defaultOnboardingProgress, ...state.onboardingProgress, welcomePending: needsFirstSetup(payload) },
+      betaOutcome: state.betaOutcome ?? null,
+    };
+  };
+
+  const hydrateWorkspaceState = (state, prefill) => {
+    setSavedIds(state.savedIds);
+    setWatchIntentProgramIds(state.watchIntentProgramIds);
+    setAlertPrefs(state.alertPrefs);
+    setSignupPrefill(prefill ?? null);
+    setBetaAlertSetup(state.betaAlertSetup);
+    setWaitlistIntent(state.waitlistIntent);
+    setOnboardingProgress(state.onboardingProgress);
+    setBetaOutcome(state.betaOutcome);
   };
 
   const createWorkspaceState = () => ({
@@ -1278,6 +1265,19 @@ function App({ linkSession = '', onExit, manual = false }) {
     onboardingProgress,
     betaOutcome,
   });
+  latestWorkspace.current = createWorkspaceState();
+  const hasPendingEdits = () => Boolean(workspaceBase.current &&
+    JSON.stringify(latestWorkspace.current) !== JSON.stringify(workspaceBase.current.state));
+  useEffect(() => {
+    if (!canSyncWorkspace) return;
+    const warnBeforeClosing = event => {
+      if (!hasPendingEdits()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warnBeforeClosing);
+    return () => window.removeEventListener('beforeunload', warnBeforeClosing);
+  }, [canSyncWorkspace]);
 
   useEffect(() => {
     if (cleanCaptureMode) {
@@ -1384,18 +1384,18 @@ function App({ linkSession = '', onExit, manual = false }) {
     setWorkspaceSyncState('loading');
     setWorkspaceSyncError('');
 
-    const initial = initialWorkspaceRef.current;
-    const load = initial?.code === activeAccessCode
-      ? Promise.resolve(initial.payload)
-      : loadBetaWorkspace(getWorkerBaseUrl(activeWatchEndpoint), activeAccessCode);
-    load
+    loadBetaWorkspace(getWorkerBaseUrl(activeWatchEndpoint), activeAccessCode, signupEmail)
       .then((payload) => {
         if (cancelled) {
           return;
         }
 
-        initialWorkspaceRef.current = null;
-        hydrateWorkspaceState(payload.state ?? {}, payload.prefill, needsFirstSetup(payload));
+        const state = workspaceFrom(payload);
+        workspaceBase.current = { revision: payload.revision, state };
+        setAlertRevision(payload.alertRevision);
+        acceptedAlertRevision.current = payload.alertRevision;
+        setSyncReview(null);
+        hydrateWorkspaceState(state, payload.prefill);
         setWorkspaceSyncState(payload.exists ? 'loaded' : 'new');
       })
       .catch((error) => {
@@ -1421,7 +1421,7 @@ function App({ linkSession = '', onExit, manual = false }) {
           setWorkspaceSyncState('loadError');
           setWorkspaceSyncError(
             error?.status === 403
-              ? 'This invite code is no longer active. Return to About and enter a current code.'
+              ? 'This invite code is no longer active. Sign out and enter a current code.'
               : 'Your workspace could not load. Changes are not syncing until you retry.',
           );
         }
@@ -1545,8 +1545,12 @@ function App({ linkSession = '', onExit, manual = false }) {
     // Returning from Turnstile or another tab must not disable the first click.
     // Initial load, explicit retries and the post-save refresh still run above.
     if (!canLoadWatches || onboardingProgress.welcomePending) return;
-    window.addEventListener('focus', refreshWatches);
-    return () => window.removeEventListener('focus', refreshWatches);
+    const refresh = () => {
+      refreshWatches();
+      setRefreshWorkspace(true);
+    };
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
   }, [canLoadWatches, onboardingProgress.welcomePending]);
 
   useEffect(() => {
@@ -1554,35 +1558,56 @@ function App({ linkSession = '', onExit, manual = false }) {
       return;
     }
 
-    const workspaceState = createWorkspaceState();
-    const workspaceSnapshot = JSON.stringify(workspaceState);
-
-    if (workspaceSnapshot === lastWorkspaceSnapshotRef.current && workspaceSyncState === 'synced') {
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      const creating = workspaceSyncState === 'new';
+    const previous = workspaceBase.current;
+    if (!previous) return;
+    const workspaceState = latestWorkspace.current;
+    const creating = previous.revision === 0;
+    const dirty = creating || hasPendingEdits();
+    if (!dirty && !refreshWorkspace) return;
+    const baseUrl = getWorkerBaseUrl(activeWatchEndpoint);
+    const timer = window.setTimeout(async () => {
       setWorkspaceSyncState(creating ? 'creating' : 'syncing');
-      saveBetaWorkspace(
-        getWorkerBaseUrl(activeWatchEndpoint),
-        activeAccessCode,
-        {
-          ...workspaceState,
-          savedAt: new Date().toISOString(),
-        },
-      )
-        .then(() => {
-          lastWorkspaceSnapshotRef.current = workspaceSnapshot;
-          setWorkspaceSyncError('');
-          setWorkspaceSyncState('synced');
-        })
-        .catch((error) => {
-          logClientIssue('workspace_save', error, { view: activeView });
-          setWorkspaceSyncError('Your latest changes did not sync. Retry before closing this page.');
-          setWorkspaceSyncState(creating ? 'createError' : 'syncError');
-        });
-    }, 700);
+      if (refreshWorkspace) setRefreshWorkspace(false);
+      try {
+        if (!refreshWorkspace) {
+          try {
+            const saved = await saveBetaWorkspace(baseUrl, activeAccessCode,
+              { ...workspaceState, savedAt: new Date().toISOString() }, previous.revision);
+            if (workspaceBase.current !== previous) return;
+            workspaceBase.current = { revision: saved.revision, state: workspaceState };
+            setWorkspaceSyncError('');
+            setWorkspaceSyncState('synced');
+            return;
+          } catch (error) {
+            if (error.status !== 409) throw error;
+          }
+        }
+        const fresh = await loadBetaWorkspace(baseUrl, activeAccessCode, signupEmail);
+        if (workspaceBase.current !== previous) return;
+        const remote = workspaceFrom(fresh);
+        if (!fresh.exists && !creating) throw new Error('Workspace is no longer available.');
+        if (fresh.revision !== previous.revision || fresh.alertRevision !== alertRevision) {
+          // Use the live draft, including clicks made during either network request.
+          const { state, conflicts } = mergeWorkspaceChanges(previous.state, latestWorkspace.current, remote);
+          workspaceBase.current = { revision: fresh.revision, state: remote };
+          hydrateWorkspaceState(state, fresh.prefill);
+          if (Object.keys(conflicts).length || fresh.alertRevision !== acceptedAlertRevision.current) {
+            setSyncReview(current => ({
+              conflicts: { ...current?.conflicts, ...conflicts }, alertRevision: fresh.alertRevision,
+            }));
+            refreshWatches();
+          }
+        }
+        setWorkspaceSyncError('');
+        setWorkspaceSyncState(fresh.exists ? 'synced' : 'new');
+      } catch (error) {
+        if (workspaceBase.current !== previous) return;
+        if (error.status === 403 && linkSession) return onExit(true);
+        logClientIssue('workspace_save', error, { view: activeView });
+        setWorkspaceSyncError('Your latest changes did not sync. Retry before closing this page.');
+        setWorkspaceSyncState(creating ? 'createError' : 'syncError');
+      }
+    }, refreshWorkspace ? 0 : 700);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -1598,6 +1623,8 @@ function App({ linkSession = '', onExit, manual = false }) {
     waitlistIntent,
     watchIntentProgramIds,
     workspaceSyncState,
+    refreshWorkspace,
+    alertRevision,
   ]);
 
   const retryWorkspaceSync = () => {
@@ -1699,6 +1726,12 @@ function App({ linkSession = '', onExit, manual = false }) {
   };
 
   const saveBetaAlertSetup = (setup) => {
+    if (setup.alertRevision) {
+      acceptedAlertRevision.current = setup.alertRevision;
+      setAlertRevision(setup.alertRevision);
+      setSyncReview(current => current?.alertRevision === setup.alertRevision ? null : current);
+      setRefreshWorkspace(true);
+    }
     setSignupPrefill(null);
     setBetaAlertSetup({
       ...setup,
@@ -2138,29 +2171,17 @@ function App({ linkSession = '', onExit, manual = false }) {
     return 'savedLocal';
   };
 
-  const grantAccess = (accessCode = '', payload = null) => {
+  const grantAccess = (accessCode, options) => {
+    if (!inviteCodes.includes(accessCode)) return onSignIn('code', { accessCode }, options);
+    // The local demo has no remote workspace and never remembers a credential.
     setWelcomeComplete(false);
     const normalizedAccessCode = normalizeInviteCode(accessCode);
-    initialWorkspaceRef.current = payload ? { code: normalizedAccessCode, payload } : null;
     setSignupPrefill(null);
-    let previousAccessCode = '';
-
-    try {
-      previousAccessCode = normalizeInviteCode(storage().getItem(accessCodeStorageKey));
-      storage().setItem(accessStorageKey, 'granted');
-      if (normalizedAccessCode) {
-        storage().setItem(accessCodeStorageKey, normalizedAccessCode);
-      } else {
-        storage().removeItem(accessCodeStorageKey);
-      }
-    } catch {
-      // Access still works for the current session if local storage is unavailable.
-    }
-    lastWorkspaceSnapshotRef.current = '';
+    workspaceBase.current = null;
     analyticsSessionTrackedRef.current = false;
     viewedProgramIdsRef.current = new Set();
     lastTrackedSearchRef.current = '';
-    if (normalizedAccessCode && previousAccessCode !== normalizedAccessCode) {
+    if (normalizedAccessCode) {
       setSavedIds([]);
       setWatchIntentProgramIds([]);
       setAlertPrefs({ ...defaultAlertPrefs });
@@ -2185,10 +2206,10 @@ function App({ linkSession = '', onExit, manual = false }) {
 
   const returnToLanding = () => {
     if (linkSession) {
+      if (hasPendingEdits() && !window.confirm('Some changes haven’t synced yet. Sign out and discard those changes?')) return;
       onExit(false);
       return;
     }
-    initialWorkspaceRef.current = null;
     setSignupPrefill(null);
     try {
       storage().removeItem(accessStorageKey);
@@ -2196,7 +2217,7 @@ function App({ linkSession = '', onExit, manual = false }) {
     } catch {
       // Returning to the landing page still works for the current session if local storage is unavailable.
     }
-    lastWorkspaceSnapshotRef.current = '';
+    workspaceBase.current = null;
     analyticsSessionTrackedRef.current = false;
     viewedProgramIdsRef.current = new Set();
     lastTrackedSearchRef.current = '';
@@ -2232,6 +2253,35 @@ function App({ linkSession = '', onExit, manual = false }) {
 
   const showWelcome = canSyncWorkspace && !cleanCaptureMode && onboardingProgress.welcomePending &&
     !emailStatus?.active && !betaAlertSetup;
+  const reviewFocus = (restoreDraft) => {
+    if (restoreDraft) setAlertPrefs(current => ({ ...current, ...syncReview.conflicts }));
+    acceptedAlertRevision.current = syncReview.alertRevision;
+    setAlertRevision(syncReview.alertRevision);
+    setSyncReview(null);
+    setActiveView('alerts');
+    refreshWatches();
+  };
+  const reviewNotice = syncReview && (
+    <section className="workspace-sync-alert workspace-review" role="alert">
+      <div>
+        <strong>Focus settings changed on another device</strong>
+        <span>We kept the latest settings where edits overlapped. Review them before updating email alerts.</span>
+        {Object.entries(syncReview.conflicts).map(([field, value]) => (
+          <span key={field}>{({ classYear: 'Class year', roleTrack: 'Interest', priority: 'Priority', sendTiming: 'Timing' })[field] || field}
+            {' · '}Latest: {sendTimingLabels[alertPrefs[field]] || alertPrefs[field] || 'Unset'}
+            {' · '}Your edit: {sendTimingLabels[value] || value || 'Unset'}</span>
+        ))}
+      </div>
+      <button type="button" onClick={() => reviewFocus(false)}>Review latest</button>
+      {Object.keys(syncReview.conflicts).length > 0 &&
+        <button type="button" onClick={() => reviewFocus(true)}>Restore my edits</button>}
+    </section>
+  );
+  const focusSync = {
+    revision: syncReview ? null : alertRevision,
+    workspaceRevision: workspaceBase.current?.revision,
+    onConflict: () => { setRefreshWorkspace(true); refreshWatches(); },
+  };
   const finishWelcome = () => {
     setOnboardingProgress(current => ({ ...current, welcomePending: false, dismissed: true }));
     setActiveView('monitor');
@@ -2239,11 +2289,12 @@ function App({ linkSession = '', onExit, manual = false }) {
   if (showWelcome || welcomeComplete) {
     return (
       <main className="welcome-page">
+        {reviewNotice}
         {welcomeComplete ? (
           <WelcomeComplete email={betaAlertSetup.email} timing={sendTimingLabels[betaAlertSetup.sendTiming]}
-            onExplore={() => setWelcomeComplete(false)} />
+            onExplore={() => setWelcomeComplete(false)} onExit={returnToLanding} />
         ) : (
-          <BetaAlertSystem
+          <BetaAlertSystem focusSync={focusSync}
             emailStatus={emailStatus} checkingEmail={checkingWatches}
             onRetry={workspaceSyncState === 'createError' ? retryWorkspaceSync : refreshWatches}
             alertPrefs={alertPrefs} matches={alertPreviewMatches} savedOpportunities={savedOpportunities}
@@ -2275,6 +2326,7 @@ function App({ linkSession = '', onExit, manual = false }) {
         />
       )}
       <main className="workspace">
+        {reviewNotice}
         {canSyncWorkspace && ['loadError', 'createError', 'syncError'].includes(workspaceSyncState) ? (
           <section className="workspace-sync-alert" role="alert" aria-label="Workspace sync issue">
             <div>
@@ -2299,7 +2351,7 @@ function App({ linkSession = '', onExit, manual = false }) {
                 <p>My Focus recommends matching programs. Watch a program to follow its updates even when your interests change.</p>
               </div>
             </section>
-            <AlertSetupPanel
+            <AlertSetupPanel key={alertRevision} focusSync={focusSync}
               emailStatus={emailStatus}
               checkingEmail={checkingWatches}
               onRetry={refreshWatches}
@@ -2587,6 +2639,7 @@ function LandingPage({
   waitlistConfirmationState,
 }) {
   const [inviteCode, setInviteCode] = useState('');
+  const [remember, setRemember] = useState(false);
   const [signupEmail, setSignupEmail] = useState('');
   const [accessError, setAccessError] = useState('');
   const [accessState, setAccessState] = useState('idle');
@@ -2615,9 +2668,9 @@ function LandingPage({
     setAccessState('checking');
     setAccessError('');
     try {
-      const payload = await loadBetaWorkspace(workerBaseUrl, normalizedCode,
-        signupEmail.trim() || waitlistIntent?.email || '');
-      onGrantAccess(normalizedCode, payload);
+      await onGrantAccess(normalizedCode, {
+        remember, signupEmail: signupEmail.trim() || waitlistIntent?.email || '',
+      });
     } catch (error) {
       logClientIssue('invite_verification', error, { accessCode: normalizedCode, view: 'about' });
       setAccessError(
@@ -2656,10 +2709,10 @@ function LandingPage({
             </p>
             <div className="landing-actions">
               <a className="button primary" href="#waitlist">
-                Join the Private Beta Waitlist
+                Join the beta waitlist
               </a>
               <a className="button secondary" href="#beta-access">
-                Have an Invite Code?
+                Access my workspace
               </a>
             </div>
             <div className="landing-cta-note">
@@ -2667,17 +2720,25 @@ function LandingPage({
             </div>
           </div>
 
-          <aside id="beta-access" className="landing-panel" aria-label="Private Beta Access">
-            <div className="landing-panel-kicker">
-              <span>Private Beta</span>
-              <strong>Invite Only</strong>
+          <aside id="beta-access" className="landing-panel workspace-access" aria-labelledby="workspace-access-title" tabIndex={-1}>
+            <div className="access-intro">
+              <h2 id="workspace-access-title">Welcome back</h2>
+              <p>Get a link to your saved workspace at the email address you were invited with.</p>
             </div>
-            <h2>Enter Invite Code</h2>
+            <a className="button primary access-email" href="#recover">
+              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+                <rect x="2" y="4" width="20" height="16" rx="3" />
+                <path d="m3 6 9 7 9-7" />
+              </svg>
+              Sign in with email
+            </a>
+            <div className="access-divider">or</div>
             <form className="invite-form beta-access-form" onSubmit={submitInviteCode}>
               <label>
-                Invite Code
+                Have an invite code?
                 <input
                   type="text"
+                  required
                   value={inviteCode}
                   onChange={(event) => {
                     setInviteCode(event.target.value);
@@ -2689,21 +2750,20 @@ function LandingPage({
                 />
               </label>
               <details className="signup-lookup">
-                <summary>Use waitlist details from another device</summary>
+                <summary>Prefill from my waitlist signup</summary>
                 <label>
                   Waitlist email (optional)
                   <input type="email" autoComplete="email" value={signupEmail}
                     disabled={accessState === 'checking'} onChange={event => setSignupEmail(event.target.value)} />
                 </label>
               </details>
-              {accessError ? <p className="form-error">{accessError}</p> : null}
+              <RememberDevice checked={remember} onChange={setRemember} disabled={accessState === 'checking'} />
+              {accessError ? <p role="alert" className="form-error">{accessError}</p> : null}
               <button type="submit" disabled={accessState === 'checking'}>
-                {accessState === 'checking' ? 'Checking Invite...' : 'Open ApplyFirst'}
+                {accessState === 'checking' ? 'Checking code…' : 'Open ApplyFirst'}
               </button>
             </form>
-            <a className="panel-waitlist-link" href="#waitlist">
-              Need access? Join the waitlist
-            </a>
+            <p className="access-new">New to ApplyFirst? <a href="#waitlist">Join the waitlist</a></p>
           </aside>
         </section>
 
@@ -2799,7 +2859,8 @@ function PrivacyDataUsePage() {
             <p>
               Records are kept only as long as needed to operate and evaluate the beta, support student alerts, and
               address security or legal obligations. Confirmation tokens are stored only as cryptographic hashes and
-              expire after 48 hours.
+              expire after 48 hours. If you choose to remember this device, a secure cookie keeps you signed
+              in for up to 30 days. Sign out to end access on this browser. This does not unsubscribe you from email.
             </p>
           </article>
           <article>
@@ -3133,7 +3194,7 @@ function Header({
             </button>
           ) : null}
           <button type="button" onClick={onReturnToLanding}>
-            About
+            Sign out
           </button>
         </div>
       </nav>
@@ -6209,6 +6270,7 @@ function VerificationQueuePanel({ queueItems, onSelect }) {
 }
 
 function AlertSetupPanel({
+  focusSync,
   emailStatus, checkingEmail, onRetry,
   alertPrefs,
   setAlertPrefs,
@@ -6293,7 +6355,7 @@ function AlertSetupPanel({
           </article>
         </div>
       </section>
-      <BetaAlertSystem
+      <BetaAlertSystem focusSync={focusSync}
         emailStatus={emailStatus}
         checkingEmail={checkingEmail}
         onRetry={onRetry}
@@ -6314,6 +6376,7 @@ function AlertSetupPanel({
 }
 
 function BetaAlertSystem({
+  focusSync,
   welcome,
   emailStatus, checkingEmail, onRetry,
   alertPrefs,
@@ -6395,7 +6458,10 @@ function BetaAlertSystem({
   const confirmedLink = Boolean(welcome && !requireChallenge && effectiveContactMethod === 'email' &&
     canUseConfirmedLink(accessCode, waitlistIntent, email));
   const needsTurnstile = Boolean(!confirmedLink && captureEndpoint && email.trim() && !turnstileToken);
-  const setupActionMessage = !watchEndpoint ? 'Email activation is unavailable in this preview.'
+  const conflictMessage = 'Your email settings weren’t changed. Review the latest settings before submitting again.';
+  const setupActionMessage = submitState === 'conflict' || !focusSync.revision && watchEndpoint
+    ? conflictMessage
+    : !watchEndpoint ? 'Email activation is unavailable in this preview.'
     : checkingEmail ? 'Checking your email settings…'
     : hasIncompleteSetup
     ? `Choose ${missingSetupSummary} first.`
@@ -6421,7 +6487,7 @@ function BetaAlertSystem({
     : betaAlertSetup && hasUnsavedWatchSetupChanges
       ? 'is-dirty'
       : '';
-  const setupButtonDisabled =
+  const setupButtonDisabled = !focusSync.revision ||
     !watchEndpoint || checkingEmail || hasIncompleteSetup || !hasName || !hasContact || needsTurnstile || submitState === 'submitting' || isSavedWatchSetupCurrent;
   const shouldShowSetupStatus = setupButtonDisabled && !isSavedWatchSetupCurrent;
 
@@ -6473,10 +6539,13 @@ function BetaAlertSystem({
       setSubmitState('submitting');
       try {
         let watchSaved = false;
+        let savedRevision;
         let captureHandled = false;
         if (watchEndpoint) {
           const activation = await postJson(watchEndpoint, {
             accessCode,
+            alertRevision: focusSync.revision,
+            workspaceRevision: focusSync.workspaceRevision,
             firstName: payload.firstName, lastName: payload.lastName,
             ...(confirmedLink ? { confirmedLink } : { turnstileToken }),
             source: 'applyfirst-watch-request',
@@ -6504,6 +6573,7 @@ function BetaAlertSystem({
           });
           if (activation?.status !== 'active' || !activation.workspaceLinked) throw new Error('Email activation was not confirmed.');
           watchSaved = true;
+          savedRevision = activation.alertRevision;
           captureHandled = activation.captureHandled === true;
         }
 
@@ -6532,11 +6602,16 @@ function BetaAlertSystem({
         }
 
         setTurnstileResetKey((current) => current + 1);
-        onSave({ ...createSetupPayload('Email setup submitted'), activated: watchSaved });
+        onSave({ ...createSetupPayload('Email setup submitted'), activated: watchSaved, alertRevision: savedRevision });
         setSubmitState('submitted');
         return;
       } catch (error) {
         setTurnstileResetKey((current) => current + 1);
+        if (error.status === 409) {
+          setSubmitState('conflict');
+          focusSync.onConflict();
+          return;
+        }
         logClientIssue('watch_setup_save', error, { accessCode, view: 'focus' });
         if (confirmedLink) {
           setRequireChallenge(true);
@@ -6672,6 +6747,8 @@ function BetaAlertSystem({
         </button>
         {submitState === 'submissionError' ? (
           <p className="form-helper form-error">Alerts were not activated. Try again.</p>
+        ) : submitState === 'conflict' && !shouldShowSetupStatus ? (
+          <p className="form-helper" role="alert">{conflictMessage}</p>
         ) : null}
       </div>
 
@@ -9098,29 +9175,148 @@ class AppErrorBoundary extends React.Component {
 }
 
 const linkSessionKey = 'applyfirst-link-session';
+const rememberedKey = 'applyfirst-remembered';
+const signOutKey = 'applyfirst-signed-out';
+const tabExpiresKey = 'applyfirst-tab-expires';
 const isLinkSession = value => /^AFS-[A-F0-9]{64}$/.test(value);
+
+function RememberDevice({ checked, onChange, disabled }) {
+  return <label className="remember-device">
+    <input type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />
+    <span>Remember this device for 30 days<small>Leave unchecked on shared devices.</small></span>
+  </label>;
+}
+
+function clearWorkspaceCache() {
+  try {
+    for (const key of [accessStorageKey, accessCodeStorageKey, savedStorageKey, alertStorageKey,
+      waitlistStorageKey, contributionStorageKey, onboardingStorageKey, betaAlertSetupStorageKey,
+      betaOutcomeStorageKey]) window.localStorage.removeItem(key);
+    for (const key of [linkSessionKey, tabExpiresKey, deliveryEntryStorageKey, analyticsSessionStorageKey]) {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch { /* The in-memory workspace is still discarded. */ }
+}
+
+function remembered() {
+  try { return window.localStorage.getItem(rememberedKey) === 'yes'; } catch { return false; }
+}
+
+function tabEntry({ session, expiresAt }, signupEmail = '') {
+  if (!isLinkSession(session)) throw new Error('Missing session');
+  const expires = expiresAt || Date.now() + 12 * 3600000;
+  try {
+    window.sessionStorage.setItem(linkSessionKey, session);
+    window.sessionStorage.setItem(tabExpiresKey, String(expires));
+  } catch { /* Memory-only visit. */ }
+  return { session, expires, signupEmail };
+}
+
 function initialInvitation() {
-  if (window.location.hash.startsWith('#invite=')) {
-    const token = window.location.hash.slice(8);
+  // Retire local credentials from earlier releases. Never restore access from
+  // a permanent invite code left on a shared browser.
+  try {
+    if (window.localStorage.getItem(accessCodeStorageKey)) clearWorkspaceCache();
+  } catch { /* Storage is optional. */ }
+  if (isPrivacyViewRequested() || isCleanCaptureMode()) return {};
+  const fragment = window.location.hash;
+  if (fragment === '#recover') return { requesting: true };
+  if (/^#(?:invite|recover)=/.test(fragment)) {
+    const recovery = fragment.startsWith('#recover=');
+    const token = fragment.slice(fragment.indexOf('=') + 1);
     window.history.replaceState(null, '', window.location.pathname);
-    return /^[a-f0-9]{64}$/.test(token) ? { token } : { invalid: true };
+    return /^[a-f0-9]{64}$/.test(token) ? { token, recovery } : { invalid: true, recovery };
   }
   try {
     const session = window.sessionStorage.getItem(linkSessionKey);
-    if (isLinkSession(session)) return { session };
+    const expires = Number(window.sessionStorage.getItem(tabExpiresKey));
+    if (isLinkSession(session) && (!expires || expires > Date.now())) return { session, expires };
   } catch { /* A blocked storage API only affects reloads. */ }
-  return {};
+  return remembered() ? { restoring: true } : {};
+}
+
+function RecoveryRequest({ base, onCancel }) {
+  const [email, setEmail] = useState('');
+  const [token, setToken] = useState('');
+  const [status, setStatus] = useState('idle');
+  const [reset, setReset] = useState(0);
+  const submit = async event => {
+    event.preventDefault();
+    if (!token || status === 'sending') return;
+    setStatus('sending');
+    try {
+      await postJson(base + '/recovery/request', { email: email.trim(), turnstileToken: token });
+      setStatus('sent');
+    } catch {
+      setToken('');
+      setReset(value => value + 1);
+      setStatus('error');
+    }
+  };
+  return (
+    <main className="invite-entry">
+      <section className="landing-panel" aria-labelledby="recovery-title">
+        <div className="brand"><ApplyFirstMark /><strong>ApplyFirst</strong></div>
+        <h1 id="recovery-title">{status === 'sent' ? 'Check your inbox' : 'Return to your workspace'}</h1>
+        {status === 'sent' ? (
+          <p role="status">If this address matches an existing workspace, we’ll email you a link. Open it on the device you want to use within 15 minutes. Check spam or try again in a few minutes.</p>
+        ) : (
+          <form className="invite-form" onSubmit={submit}>
+            <p>Use the email address that received your original invitation. Your saved programs and alert settings will stay the same.</p>
+            <label>Email address<input type="email" required maxLength={180} autoComplete="email"
+              value={email} disabled={status === 'sending'} onChange={event => setEmail(event.target.value)} /></label>
+            {import.meta.env.DEV && (!base || !turnstileSiteKey)
+              ? <p className="form-helper">Local preview only. Email delivery is disabled.</p>
+              : <TurnstileVerification action="recovery" onTokenChange={setToken} resetKey={reset} />}
+            {status === 'error' && <p role="alert">We couldn’t request a link. Please retry verification.</p>}
+            <button type="submit" disabled={!base || !token || status === 'sending'}>
+              {status === 'sending' ? 'Requesting…' : 'Email me a workspace link'}
+            </button>
+          </form>
+        )}
+        <button className="button secondary" onClick={onCancel}>Back to invite code</button>
+      </section>
+    </main>
+  );
 }
 
 function InvitationEntry() {
   const [entry, setEntry] = useState(initialInvitation);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
+  const [remember, setRemember] = useState(false);
   const base = getWorkerBaseUrl(watchEndpoint);
+  const restore = entry.restoring;
+  useEffect(() => {
+    if (!restore) return;
+    let cancelled = false;
+    postJson('/api/device', { action: 'restore' }).then(result => {
+      if (!cancelled) setEntry({ ...tabEntry(result), restored: true });
+    }).catch(error => {
+      if (cancelled) return;
+      if (error.status === 403) {
+        clearWorkspaceCache();
+        try { window.localStorage.removeItem(rememberedKey); } catch { /* Storage disabled. */ }
+        setEntry({ invalid: true });
+      } else setEntry({ restoreFailed: true });
+    });
+    return () => { cancelled = true; };
+  }, [restore]);
+  useEffect(() => {
+    function syncExit(event) {
+      if (event.key !== signOutKey) return;
+      clearWorkspaceCache();
+      setEntry({});
+    }
+    window.addEventListener('storage', syncExit);
+    return () => window.removeEventListener('storage', syncExit);
+  }, []);
   useEffect(() => {
     // Pasting a second link on the same page may navigate only the fragment.
     const handleFragment = () => {
-      if (window.location.hash.startsWith('#invite=')) window.location.reload();
+      if (/^#(?:invite=|recover=)/.test(window.location.hash)) window.location.reload();
+      else if (window.location.hash === '#recover') setEntry({ requesting: true });
+      else setEntry(current => current.requesting ? initialInvitation() : current);
     };
     window.addEventListener('hashchange', handleFragment);
     return () => window.removeEventListener('hashchange', handleFragment);
@@ -9128,12 +9324,64 @@ function InvitationEntry() {
   useEffect(() => {
     if (entry.manual) document.querySelector('#beta-access input')?.focus();
   }, [entry.manual]);
-  const leave = (expired) => {
-    try { window.sessionStorage.removeItem(linkSessionKey); } catch { /* Memory-only visit. */ }
-    if (entry.session && !expired) {
-      void postJson(base + '/invitations/logout', { accessCode: entry.session }).catch(() => {});
+  const leave = async (expired) => {
+    const accessCode = entry.session || entry.pendingLogout;
+    if (!accessCode && !entry.restoreFailed && !entry.logoutFailed) {
+      setEntry({ manual: true });
+      return;
     }
-    setEntry(expired ? { invalid: true } : { manual: true });
+    const persistent = remembered() || entry.persistent;
+    clearWorkspaceCache();
+    setRemember(false);
+    if (expired) {
+      setEntry(persistent && !entry.restored ? { restoring: true } : { invalid: true });
+      return;
+    }
+    setEntry({ signingOut: true });
+    try {
+      window.localStorage.removeItem(rememberedKey);
+      window.localStorage.setItem(signOutKey, crypto.randomUUID());
+    } catch { /* Revocation on the server still applies. */ }
+    try {
+      const result = persistent
+        ? await postJson('/api/device', { action: 'logout', accessCode })
+        : await postJson(base + '/invitations/logout', { accessCode });
+      if (!result.ok) throw new Error('Sign out failed');
+      setEntry({ manual: true });
+    } catch {
+      setEntry({ logoutFailed: true, pendingLogout: accessCode, persistent });
+    }
+  };
+  useEffect(() => {
+    if (!entry.session || !entry.expires) return;
+    const expire = () => {
+      if (Date.now() >= entry.expires) {
+        clearWorkspaceCache();
+        setEntry(remembered() ? { restoring: true } : { invalid: true });
+      }
+    };
+    const timer = setTimeout(expire, Math.max(0, entry.expires - Date.now()) + 25);
+    window.addEventListener('pageshow', expire);
+    return () => { clearTimeout(timer); window.removeEventListener('pageshow', expire); };
+  }, [entry.session, entry.expires]);
+  const signIn = async (action, credentials, options) => {
+    const useDevice = options.remember || remembered();
+    if (options.remember) {
+      // Check storage availability before consuming a single use link.
+      window.localStorage.getItem(rememberedKey);
+    }
+    const routes = { code: '/devices/code', recovery: '/recovery/redeem', invitation: '/invitations/redeem' };
+    const result = useDevice
+      ? await postJson('/api/device', { action, ...credentials, remember: options.remember })
+      : await postJson(base + routes[action], credentials);
+    if (!isLinkSession(result.session)) throw new Error('Missing session');
+    clearWorkspaceCache();
+    try {
+      if (options.remember) window.localStorage.setItem(rememberedKey, 'yes');
+      else window.localStorage.removeItem(rememberedKey);
+      if (useDevice) window.localStorage.setItem(signOutKey, crypto.randomUUID());
+    } catch { /* Memory-only visit. */ }
+    setEntry({ ...tabEntry(result, options.signupEmail), persistent: options.remember, firstInvitation: action === 'invitation' });
   };
   const redeem = async () => {
     if (busy || !entry.token) return;
@@ -9141,32 +9389,49 @@ function InvitationEntry() {
     setRetry(false);
     try {
       if (!base) throw new Error('Missing endpoint');
-      const { session } = await postJson(base + '/invitations/redeem', { token: entry.token });
-      if (!isLinkSession(session)) throw new Error('Missing session');
-      try { window.sessionStorage.setItem(linkSessionKey, session); } catch { /* Memory-only visit. */ }
-      setEntry({ session });
+      await signIn(entry.recovery ? 'recovery' : 'invitation', { token: entry.token }, { remember });
     } catch (error) {
-      if (error.status === 410) setEntry({ invalid: true });
+      if (error.status === 410) setEntry({ invalid: true, recovery: entry.recovery });
       else setRetry(true);
     } finally {
       setBusy(false);
     }
   };
+  if (restore || entry.signingOut) return <main className="invite-entry"><p role="status">
+    {restore ? 'Opening your workspace…' : 'Signing out…'}
+  </p></main>;
+  if (entry.logoutFailed || entry.restoreFailed) return (
+    <main className="invite-entry"><section className="landing-panel">
+      <h1>{entry.logoutFailed ? 'Sign out incomplete' : 'Couldn’t reach your workspace'}</h1>
+      <p role="alert">{entry.logoutFailed
+        ? 'Your workspace is hidden. Reconnect and retry to finish signing out on this device.'
+        : 'Check your connection and try again.'}</p>
+      {entry.restoreFailed && <button className="button primary" onClick={() => setEntry({ restoring: true })}>Retry</button>}
+      <button className="button secondary" onClick={() => leave(false)}>{entry.logoutFailed ? 'Retry sign out' : 'Sign out'}</button>
+    </section></main>
+  );
+  if (entry.requesting) return <RecoveryRequest base={base} onCancel={() => {
+    window.history.replaceState(null, '', window.location.pathname);
+    leave(false);
+  }} />;
   if (!entry.token && !entry.invalid) {
     return <App key={entry.session ? 'linked' : 'standard'} linkSession={entry.session}
-      onExit={leave} manual={entry.manual} />;
+      onExit={leave} onSignIn={signIn} signupEmail={entry.signupEmail} firstInvitation={entry.firstInvitation} />;
   }
   return (
     <main className="invite-entry">
       <section className="landing-panel" aria-labelledby="invitation-title">
         <div className="brand"><ApplyFirstMark /><strong>ApplyFirst</strong></div>
-        <h1 id="invitation-title">{entry.invalid ? 'Use your invite code' : 'Welcome to ApplyFirst'}</h1>
+        <h1 id="invitation-title">{entry.invalid ? 'This link is unavailable' : entry.recovery ? 'Welcome back' : 'Welcome to ApplyFirst'}</h1>
         <p>{entry.invalid
-          ? 'This link or session is no longer available. Your personal code is in your invitation email.'
+          ? 'Request another link for an existing workspace or use the code in your original invitation.'
+          : entry.recovery ? 'Continue on this device with your saved programs and existing alert settings.'
           : 'Review your interests and choose which email alerts to receive. Opening your workspace won’t turn alerts on.'}</p>
-        {retry && <p role="alert">We couldn’t open your invitation. Try again or use your code.</p>}
+        {retry && <p role="alert">We couldn’t open your link. Try again or use your code.</p>}
+        {entry.invalid && <a className="button secondary" href="#recover">Request another workspace link</a>}
+        {!entry.invalid && <RememberDevice checked={remember} onChange={setRemember} disabled={busy} />}
         {!entry.invalid && <button className="button primary" disabled={busy} onClick={redeem}>
-          {busy ? 'Opening…' : 'Continue to My Focus'}
+          {busy ? 'Opening…' : entry.recovery ? 'Open my workspace' : 'Continue to My Focus'}
         </button>}
         <button className={entry.invalid ? 'button primary' : 'button secondary'} disabled={busy}
           onClick={() => leave(false)}>Enter invite code</button>

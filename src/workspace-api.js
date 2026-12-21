@@ -44,8 +44,44 @@ export function applySignupDefaults(prefs, signup) {
   };
 }
 
-export function saveBetaWorkspace(workerBaseUrl, accessCode, state) {
-  return postJson(`${workerBaseUrl}/workspace`, { accessCode, state });
+export async function saveBetaWorkspace(workerBaseUrl, accessCode, state, revision) {
+  const saved = await postJson(`${workerBaseUrl}/workspace`, { accessCode, state, revision });
+  if (!saved.ok || saved.revision !== revision + 1) throw new Error('Workspace save was not confirmed.');
+  return saved;
+}
+
+// Apply only membership changes made since this tab last saw the workspace.
+// A union alone would bring back programs removed on the other device.
+function mergeIds(base, local, remote) {
+  const before = new Set(base);
+  const result = new Set(remote);
+  const current = new Set(local);
+  for (const id of before) if (!current.has(id)) result.delete(id);
+  for (const id of current) if (!before.has(id)) result.add(id);
+  return [...result];
+}
+
+export function mergeWorkspaceChanges(base, local, remote) {
+  const state = { ...remote };
+  const conflicts = {};
+  for (const field of ['savedIds', 'watchIntentProgramIds']) {
+    state[field] = mergeIds(base[field], local[field], remote[field]);
+  }
+  for (const field of ['alertPrefs', 'onboardingProgress']) {
+    state[field] = { ...remote[field] };
+    for (const [key, value] of Object.entries(local[field])) {
+      if (value === base[field][key]) continue;
+      const latest = remote[field][key];
+      if (latest === base[field][key] || latest === value) state[field][key] = value;
+      else if (field === 'alertPrefs') conflicts[key] = value;
+    }
+  }
+  for (const field of ['waitlistIntent', 'betaOutcome']) {
+    if (JSON.stringify(remote[field]) === JSON.stringify(base[field])) state[field] = local[field];
+  }
+  // A confirmed alert receipt belongs to the subscription transaction.
+  // A draft or a late autosave cannot restore an older receipt.
+  return { state, conflicts };
 }
 
 export function saveProgramWatch(workerBaseUrl, payload) {

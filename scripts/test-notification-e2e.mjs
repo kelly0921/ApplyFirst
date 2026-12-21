@@ -5,7 +5,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../workers/applyfirst-watch-worker.js';
+import { buildAccessEmail } from '../workers/access-emails.js';
 import capture from '../workers/applyfirst-capture-worker.js';
+import { onRequestPost as deviceBridge } from '../functions/api/device.js';
+import { mergeWorkspaceChanges } from '../src/workspace-api.js';
 import { akunaForms, akunaSessions, confirmationKey, headstartId } from '../src/confirmed-watch.js';
 
 // Real Worker handlers and migrations. The only external boundaries are
@@ -40,11 +43,12 @@ function lab(t, isCapture = false) {
   let reject = false;
   const pages = new Map();
   const unexpected = [];
-  t.mock.method(globalThis, 'fetch', async input => {
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
     const url = String(input.url || input);
     if (pages.has(url)) return new Response(pages.get(url), { headers: { 'content-type': 'text/html' } });
     if (isCapture && url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
-      return Response.json({ success: true, action: 'waitlist', hostname: new URL(app).hostname });
+      const action = options.body.get('response') === 'recovery-check' ? 'recovery' : 'waitlist';
+      return Response.json({ success: true, action, hostname: new URL(app).hostname });
     }
     unexpected.push(url);
     throw Error('Network disabled in notification simulation');
@@ -76,7 +80,7 @@ function lab(t, isCapture = false) {
     },
     EMAIL: { async send(message) {
       assert.match(message.to, /@example\.invalid$/);
-      if (!isCapture) {
+      if (!isCapture && message.subject !== 'Your ApplyFirst workspace link') {
         assert.match(message.html, /class="af-card"/);
         assert.match(message.html, /prefers-color-scheme: dark/);
         assert.match(message.html, /border-top:3px solid/);
@@ -123,6 +127,8 @@ function lab(t, isCapture = false) {
     return {
       email, accessCode,
       activate: (prefs = {}) => api('/watch', { accessCode, email, notificationConsentAt: iso(),
+        alertRevision: one('select alert_revision from beta_access_workspaces where id=?', name).alert_revision,
+        workspaceRevision: one('select revision from beta_access_workspaces where id=?', name).revision,
         turnstileToken: 'verified',
         classYear: 'Freshman', roleTrack: 'Software Engineering', sendTiming: 'openOnly', ...prefs }),
       watch: (watching = true, programId = program) => api('/analytics/program-watches', {
@@ -240,6 +246,112 @@ for (const [entry, status, options, watching, timing] of [
     assert.equal(l.mail.length, 1);
   });
 }
+
+test('two devices merge independent saves, unsaves, edits during retry and overlapping Focus fields', async t => {
+  const w = lab(t);
+  const user = w.person('devices');
+  const login = () => w.api('/devices/code', { accessCode: user.accessCode, remember: true });
+  const laptop = await login();
+  const phone = await login();
+  const load = tab => w.api('/workspace/load', { accessCode: tab.session });
+  const save = (tab, revision, state) => w.request('/workspace', { accessCode: tab.session, revision, state }, false);
+  assert.equal((await save(phone, undefined, {})).status, 428);
+  const prefs = { classYear: 'Freshman', roleTrack: 'Design', sendTiming: 'openOnly' };
+  const savedIds = Array.from({ length: 101 }, (_, i) => 'program-' + i);
+  assert.ok((await save(phone, (await load(phone)).revision, { savedIds, alertPrefs: prefs })).ok);
+  const base = await load(laptop);
+  assert.deepEqual(base.state.savedIds, savedIds);
+  const first = { ...base.state, savedIds: [...savedIds.slice(1), 'laptop'],
+    alertPrefs: { ...prefs, classYear: 'Junior', roleTrack: 'Product Management' } };
+  const other = { ...base.state, savedIds: [...savedIds.slice(0, -1), 'phone'],
+    alertPrefs: { ...prefs, classYear: 'Sophomore', sendTiming: 'openAndDeadline' } };
+  const results = await Promise.all([save(laptop, base.revision, first), save(phone, base.revision, other)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  const [loser, draft, winner] = results[0].ok ? [phone, other, first] : [laptop, first, other];
+  const latest = await load(loser);
+  assert.equal(latest.revision, base.revision + 1);
+  draft.savedIds.push('during-request');
+  const { state, conflicts } = mergeWorkspaceChanges(base.state, draft, latest.state);
+  assert.deepEqual(conflicts, { classYear: draft.alertPrefs.classYear });
+  assert.equal(state.alertPrefs.classYear, winner.alertPrefs.classYear);
+  assert.equal(state.alertPrefs.roleTrack, 'Product Management');
+  assert.equal(state.alertPrefs.sendTiming, 'openAndDeadline');
+  assert.ok((await save(loser, latest.revision, state)).ok);
+  const final = await load(phone);
+  assert.deepEqual(new Set(final.state.savedIds), new Set([...savedIds.slice(1, -1), 'phone', 'laptop', 'during-request']));
+  assert.deepEqual((await load(laptop)).state, final.state);
+  assert.equal(w.mail.length, 0);
+});
+
+test('two first saves create only one workspace and the loser can rebase', async t => {
+  const w = lab(t);
+  const { accessCode } = w.person('first');
+  w.run('delete from beta_access_workspaces');
+  const create = id => w.request('/workspace', { accessCode, revision: 0, state: { savedIds: [id] } }, false);
+  const responses = await Promise.all([create('a'), create('b')]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  assert.equal(w.one('select count(*) n from beta_access_workspaces').n, 1);
+  const latest = await w.api('/workspace/load', { accessCode });
+  assert.equal(latest.revision, 1);
+  const { state } = mergeWorkspaceChanges({ savedIds: [] }, { savedIds: ['a', 'b'], alertPrefs: {}, onboardingProgress: {} }, latest.state);
+  assert.deepEqual(new Set(state.savedIds), new Set(['a','b']));
+});
+
+test('Focus tolerates the same draft autosave but rejects a conflicting draft before Capture', async t => {
+  const w = lab(t);
+  const { accessCode, email } = w.person('draft');
+  const load = () => w.api('/workspace/load', { accessCode });
+  const initial = await load();
+  const prefs = { classYear: 'Sophomore', roleTrack: 'Design', sendTiming: 'openOnly' };
+  let checks = 0;
+  w.env.CAPTURE_SERVICE = { fetch() { checks++; return Response.json({ ok: true }); } };
+  const submit = changes => w.request('/watch', {
+    accessCode, email, notificationConsentAt: iso(), ...prefs, ...changes,
+    alertRevision: initial.alertRevision, workspaceRevision: initial.revision,
+  }, false);
+  await w.api('/workspace', { accessCode, revision: initial.revision,
+    state: { savedIds: ['saved-on-phone'], alertPrefs: prefs } });
+  assert.equal((await submit({ roleTrack: 'Software Engineering' })).status, 409);
+  assert.equal(checks, 0);
+  assert.equal((await submit({})).status, 201);
+  assert.equal(checks, 1);
+  const current = await load();
+  assert.deepEqual(current.state.savedIds, ['saved-on-phone']);
+  assert.equal(current.state.betaAlertSetup.roleTrack, 'Design');
+  await w.api('/workspace', { accessCode, revision: current.revision,
+    state: { ...current.state, betaAlertSetup: null, savedIds: ['saved-on-phone', 'new'] } });
+  const next = await load();
+  assert.deepEqual(next.state.betaAlertSetup, current.state.betaAlertSetup);
+  assert.equal(next.alertRevision, current.alertRevision);
+  assert.equal(w.mail.length, 0);
+});
+
+test('stale Focus submissions cannot undo a new subscription or an unsubscribe', async t => {
+  const w = lab(t);
+  const user = w.person('settings');
+  const load = () => w.api('/workspace/load', { accessCode: user.accessCode });
+  const before = await load();
+  const submit = (alertRevision, sendTiming) => w.request('/watch', {
+    accessCode: user.accessCode, email: user.email, turnstileToken: 'verified', workspaceRevision: before.revision,
+    notificationConsentAt: iso(), roleTrack: 'Design', classYear: 'Freshman', alertRevision, sendTiming,
+  }, false);
+  const results = await Promise.all(['openOnly', 'openAndDeadline'].map(timing => submit(before.alertRevision, timing)));
+  assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
+  const winner = await results.find(r => r.ok).json();
+  const active = await load();
+  const subscription = w.one("select * from watch_requests where status='active'");
+  assert.equal(active.alertRevision, winner.alertRevision);
+  assert.equal(active.state.betaAlertSetup.sendTiming, subscription.send_timing);
+  assert.equal(active.state.alertPrefs.sendTiming, subscription.send_timing);
+  assert.equal((await w.request('/workspace', { accessCode: user.accessCode, revision: before.revision, state: {} })).status, 409);
+  assert.equal((await submit(before.alertRevision, 'openOnly')).status, 409);
+  assert.equal((await submit(undefined, 'openOnly')).status, 428);
+  await w.request('/watch/unsubscribe?token=' + subscription.unsubscribe_token);
+  assert.equal((await submit(active.alertRevision, 'openOnly')).status, 409);
+  assert.equal(w.one('select count(*) n from watch_requests').n, 1);
+  assert.equal((await user.status()).emailStatus.active, false);
+  assert.equal(w.mail.length, 0);
+});
 
 test('GET unsubscribe follows the original recipient only across workspace and email changes', async t => {
   const l = lab(t);
@@ -434,6 +546,228 @@ test('manual dry run, scheduled monitoring and direct automatic fallback', async
   await verifyMail(l, l.mail[0], 'watched_program_alert');
 });
 
+test('access messages distinguish first use from return and keep credentials separate', () => {
+  const invitation = app + '/#invite=' + 'a'.repeat(64);
+  const recovery = app + '/#recover=' + 'b'.repeat(64);
+  const code = 'AF-SAMPLE-1234';
+  for (const kind of ['invitation', 'reminder', 'recovery']) {
+    const returning = kind === 'recovery';
+    const url = returning ? recovery : invitation;
+    const message = buildAccessEmail({ kind, url, code, firstName: '<Kelly>' });
+    assert.doesNotMatch(message.html, /<Kelly>/);
+    for (const part of [message.html, message.text]) {
+      assert.ok(part.includes(url));
+      assert.ok(part.includes('Remember this device for 30 days'));
+      assert.ok(part.includes('Sign in with email'));
+      assert.ok(part.includes('sign out'));
+      assert.equal(part.includes(code), !returning);
+      assert.equal(part.includes('Activate email alerts'), !returning);
+      assert.equal(part.includes('7 days'), !returning);
+      assert.equal(part.includes('15 minutes'), returning);
+      assert.ok(part.includes(returning ? 'Open my workspace' : 'Continue to My Focus'));
+    }
+    assert.throws(() => buildAccessEmail({ kind, url: returning ? invitation : recovery, code }));
+  }
+});
+
+function recoveryLab(t) {
+  const w = lab(t);
+  const user = w.person('returning');
+  const hash = createHash('sha256').update('applyfirst-waitlist-email:' + user.email).digest('hex');
+  w.run('update beta_invitations set recipient_email_hash=?', hash);
+  const request = (email = user.email, turnstileToken = 'verified') =>
+    w.request('/recovery/request', { email, turnstileToken }, false);
+  const redeem = token => w.request('/recovery/redeem', { token }, false);
+  const load = accessCode => w.request('/workspace/load', { accessCode }, false);
+  const token = () => w.mail.at(-1).text.match(/#recover=([0-9a-f]{64})/)[1];
+  return { w, user, hash, request, redeem, load, token };
+}
+
+test('Capture checks the recovery action without creating waitlist requests or sending invitations', async t => {
+  const { w, user, request } = recoveryLab(t);
+  const c = lab(t, true);
+  w.env.CAPTURE_SERVICE = {
+    fetch: (url, options) => capture.fetch(new Request(url, options), c.env),
+  };
+  assert.equal((await request(user.email, 'waitlist-check')).status, 403);
+  assert.equal(w.mail.length, 0);
+  assert.equal((await request(user.email, 'recovery-check')).status, 202);
+  assert.equal(w.mail.length, 1);
+  assert.equal(c.one('select count(*) n from waitlist_requests').n, 0);
+  assert.equal(c.mail.length, 0);
+});
+
+test('recovery restores one existing workspace without consuming its invitation or changing consent', async t => {
+  const { w, user, request, redeem, load, token } = recoveryLab(t);
+  await user.activate();
+  await user.watch();
+  await w.api('/workspace', { accessCode: user.accessCode, revision: (await (await load(user.accessCode)).json()).revision, state: {
+    savedIds: [program], alertPrefs: { classYear: 'Freshman', roleTrack: 'Design' },
+  } });
+  const original = await (await load(user.accessCode)).json();
+  const subscription = w.one('select * from watch_requests');
+  const invitation = await w.api('/invitations/issue', { email: user.email });
+  assert.equal((await request(user.email.toUpperCase())).status, 202);
+  const mail = w.mail.at(-1);
+  assert.equal(mail.to, user.email);
+  assert.match(mail.text, /15 minutes/);
+  assert.ok(mail.html.includes(app + '/#recover=' + token()));
+  assert.ok(!mail.text.includes(user.accessCode));
+  const responses = await Promise.all([redeem(token()), redeem(token())]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 410]);
+  const { session } = await responses.find(r => r.ok).json();
+  const restored = await (await load(session)).json();
+  assert.equal(restored.workspaceId, original.workspaceId);
+  assert.deepEqual(restored.state, original.state);
+  assert.equal(restored.prefill, undefined);
+  assert.deepEqual(w.one('select * from watch_requests'), subscription);
+  assert.equal(w.one('select count(*) n from beta_program_watches').n, 1);
+  assert.equal(w.one('select count(*) n from beta_access_workspaces').n, 1);
+  const stored = JSON.stringify(w.one('select * from workspace_recovery'));
+  for (const secret of [token(), session, user.email]) assert.ok(!stored.includes(secret));
+  await w.api('/invitations/logout', { accessCode: session });
+  assert.equal((await load(session)).status, 403);
+  assert.ok((await w.api('/invitations/redeem', { token: invitation.url.split('=')[1] })).session);
+});
+
+test('recovery requires verification and hides unknown, missing, paused, duplicate and throttled accounts', async t => {
+  const { w, user, hash, request } = recoveryLab(t);
+  assert.equal((await request(user.email, 'bad')).status, 403);
+  const answer = async email => {
+    const r = await request(email);
+    assert.equal(r.status, 202);
+    assert.deepEqual(await r.json(), { ok: true });
+  };
+  await answer('unknown@example.invalid');
+  await answer('bad@example.invalid\r\nBcc: x@example.invalid');
+  const again = async () => {
+    w.run('delete from workspace_recovery_limits');
+    await answer(user.email);
+  };
+  w.run("insert into beta_invitations(access_code_hash,recipient_email_hash,code_label,status) values('dup',?,'dup','sent')", hash);
+  await again();
+  w.run("delete from beta_invitations where access_code_hash='dup'");
+  w.run("update beta_invitations set status='paused'");
+  await again();
+  assert.equal(w.mail.length, 0);
+  w.run("update beta_invitations set status='sent'");
+  await again();
+  await answer(user.email);
+  assert.equal(w.mail.length, 1);
+  w.run('delete from beta_access_workspaces');
+  await again();
+  assert.equal(w.mail.length, 1);
+  assert.equal(w.one('select count(*) n from beta_access_workspaces').n, 0);
+});
+
+test('recovery expiry, account reassignment, revocation and session lifetime', async t => {
+  const { w, hash, request, redeem, token, load } = recoveryLab(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await request();
+  now += 15 * 60000;
+  assert.equal((await redeem(token())).status, 410);
+  await request();
+  w.run("update beta_invitations set recipient_email_hash='other'");
+  w.run('update beta_invitations set recipient_email_hash=?', hash);
+  assert.equal((await redeem(token())).status, 410);
+  now += 60000;
+  await request();
+  const { session } = await (await redeem(token())).json();
+  now += 60000;
+  await request();
+  assert.equal(w.mail.length, 3);
+  now += 12 * 3600000;
+  assert.equal((await load(session)).status, 403);
+  await request();
+  const active = await (await redeem(token())).json();
+  assert.equal((await load(active.session)).status, 200);
+  w.run("update beta_invitations set status='paused'");
+  w.run("update beta_invitations set status='active'");
+  assert.equal((await load(active.session)).status, 403);
+});
+
+test('remembered invitation survives a browser restart, never extends 30 days, and only the original tab can prefill', async t => {
+  const { w, user, load } = recoveryLab(t);
+  const c = lab(t, true);
+  w.env.CAPTURE_DB = c.env.DB;
+  c.run(`insert into waitlist_requests(email,first_name,email_confirmation_required,email_confirmed_at)
+    values(?,'Alex',1,datetime('now'))`, user.email);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { url } = await w.api('/invitations/issue', { email: user.email });
+  const token = url.split('=')[1];
+  const { device, session } = await w.api('/invitations/redeem', { token, remember: true });
+  assert.match(device, /^[a-f0-9]{64}$/);
+  assert.equal((await w.request('/invitations/redeem', { token })).status, 410);
+  assert.equal((await (await load(session)).json()).prefill.confirmedLink, true);
+  assert.equal((await w.request('/devices/code', { accessCode: session, remember: true })).status, 403);
+  const stored = JSON.stringify([w.one('select * from workspace_devices'), w.one('select * from workspace_tabs')]);
+  for (const value of [session, device, token, user.accessCode, user.email]) assert.ok(!stored.includes(value));
+  now += 12 * 3600000;
+  assert.equal((await load(session)).status, 403);
+  now += (30 * 24 - 12) * 3600000 - 1;
+  const restored = await w.api('/devices/restore', { device });
+  const workspace = await (await load(restored.session)).json();
+  assert.equal(workspace.workspaceId, 'returning');
+  assert.equal(workspace.prefill, undefined);
+  now++;
+  assert.equal((await load(restored.session)).status, 403);
+  assert.equal((await w.request('/devices/restore', { device })).status, 403);
+});
+
+test('remembered recovery and manual sessions revoke per device and respect invitation changes', async t => {
+  const { w, user, request, token, load } = recoveryLab(t);
+  const code = { accessCode: user.accessCode };
+  const temporary = await w.api('/devices/code', code);
+  assert.equal(temporary.device, undefined);
+  assert.ok((await load(temporary.session)).ok);
+  const laptop = await w.api('/devices/code', { ...code, remember: true });
+  await request();
+  const phone = await w.api('/recovery/redeem', { token: token(), remember: true });
+  const secondTab = await w.api('/devices/restore', { device: phone.device });
+  assert.ok((await load(secondTab.session)).ok);
+  await w.api('/invitations/logout', { accessCode: phone.session });
+  for (const session of [phone.session, secondTab.session]) assert.equal((await load(session)).status, 403);
+  assert.equal((await w.request('/devices/restore', { device: phone.device })).status, 403);
+  assert.ok((await load(laptop.session)).ok);
+  w.run("update beta_invitations set status='paused'");
+  w.run("update beta_invitations set status='active'");
+  assert.equal((await w.request('/devices/restore', { device: laptop.device })).status, 403);
+  assert.equal((await load(temporary.session)).status, 403);
+  const next = await w.api('/devices/code', { ...code, remember: true });
+  w.run("update beta_invitations set recipient_email_hash='changed'");
+  assert.equal((await load(next.session)).status, 403);
+  assert.equal(w.mail.length, 1);
+});
+
+test('Pages device cookie stays HttpOnly, rejects other origins and clears on logout', async t => {
+  const { w, user, load } = recoveryLab(t);
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    assert.equal(new URL(url).origin, 'https://applyfirst-watch.kellychenmeiyi.workers.dev');
+    return worker.fetch(new Request(url, init), w.env, {});
+  });
+  const call = (body, cookie = '', origin = app) => deviceBridge({ request: new Request(app + '/api/device', {
+    method: 'POST', headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }) });
+  const body = { action: 'code', accessCode: user.accessCode, remember: true };
+  assert.equal((await call(body, '', 'https://other.example.invalid')).status, 403);
+  const login = await call(body);
+  const header = login.headers.get('Set-Cookie');
+  assert.match(header, /^__Host-applyfirst-device=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000$/);
+  const cookie = header.split(';')[0];
+  const payload = await login.json();
+  assert.deepEqual(Object.keys(payload).sort(), ['expiresAt', 'ok', 'session']);
+  assert.equal((await call({ action: 'restore', device: cookie.split('=')[1] })).status, 403);
+  const restored = await (await call({ action: 'restore' }, cookie)).json();
+  assert.ok((await load(restored.session)).ok);
+  const logout = await call({ action: 'logout' }, cookie);
+  assert.match(logout.headers.get('Set-Cookie'), /Max-Age=0/);
+  assert.equal((await call({ action: 'restore' }, cookie)).status, 403);
+  assert.equal((await load(payload.session)).status, 403);
+});
+
 test('personal link exchange stays on one workspace, is single-use, and never activates or sends', async t => {
   const w = lab(t);
   const c = lab(t, true);
@@ -480,7 +814,7 @@ test('personal link exchange stays on one workspace, is single-use, and never ac
   assert.equal(initial.prefill.email, email);
   assert.equal(initial.prefill.confirmedLink, true);
   assert.equal(initial.exists, false);
-  await w.api('/workspace', { accessCode: session, state: { savedIds: [program] } });
+  await w.api('/workspace', { accessCode: session, revision: initial.revision, state: { savedIds: [program] } });
   const manual = await (await load(accessCode)).json();
   assert.deepEqual(manual.state.savedIds, [program]);
   assert.equal(manual.codeLabel, '...ONLY');
@@ -523,6 +857,8 @@ test('personal link exchange stays on one workspace, is single-use, and never ac
   await w.api('/analytics/program-watches', { accessCode: final.session, programId: program, watching: true });
   assert.equal((await w.api('/analytics/program-watches?code=' + accessCode)).watches[0].isWatching, true);
   const activation = { accessCode: final.session, email, notificationConsentAt: iso(),
+    alertRevision: initial.alertRevision,
+    workspaceRevision: (await (await load(final.session)).json()).revision,
     confirmedLink: true, firstName: 'Alex', lastName: 'Test', notificationConsentText: 'I agree to email alerts',
     classYear: 'Freshman', roleTrack: 'Design', sendTiming: 'openOnly' };
   const attempt = changes => w.request('/watch', { ...activation, ...changes }, false);
@@ -598,6 +934,8 @@ test('manual activation must pass Capture verification before any subscription i
   w.env.CAPTURE_SERVICE = { fetch: (url, init) => capture.fetch(new Request(url, init), c.env, {}) };
   const { accessCode, email } = w.person('manual');
   const form = { accessCode, email, firstName: 'Test', lastName: 'Student',
+    alertRevision: 'initial',
+    workspaceRevision: 1,
     notificationConsentText: 'Receive email alerts', notificationConsentAt: iso(),
     classYear: 'Freshman', roleTrack: 'Design', sendTiming: 'openOnly' };
   assert.equal((await w.request('/watch', form, false)).status, 403);

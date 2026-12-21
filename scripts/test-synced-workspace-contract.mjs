@@ -78,7 +78,8 @@ try {
     if (method === 'POST' && url.pathname === '/workspace') {
       assert.equal(body.accessCode, accessCode);
       workspaceState = body.state;
-      return json({ ok: true, workspaceId: 'workspace-1' });
+      assert.equal(body.revision, 0);
+      return json({ ok: true, workspaceId: 'workspace-1', revision: 1 });
     }
 
     if (method === 'POST' && url.pathname === '/analytics/program-watches') {
@@ -155,7 +156,7 @@ try {
     savedIds: ['example-program'],
     watchIntentProgramIds: ['example-program'],
   };
-  await saveBetaWorkspace(workerBaseUrl, accessCode, expectedWorkspace);
+  await saveBetaWorkspace(workerBaseUrl, accessCode, expectedWorkspace, 0);
   assert.deepEqual((await loadBetaWorkspace(workerBaseUrl, accessCode)).state, expectedWorkspace);
 
   await saveProgramWatch(workerBaseUrl, {

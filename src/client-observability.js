@@ -1,4 +1,4 @@
-const inviteCodePattern = /\b(?:AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]|AFS-[A-F0-9]{64}|invite=[a-f0-9]{64})\b/gi;
+const inviteCodePattern = /\b(?:AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]|AFS-[A-F0-9]{64}|(?:invite|recover)=[a-f0-9]{64})\b/gi;
 const emailPattern = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 const urlPattern = /https?:\/\/[^\s)\]}>'"]+/gi;
 const workspaceInviteCodePattern = /^(?:AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]|AFS-[A-F0-9]{64})$/;

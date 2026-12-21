@@ -92,6 +92,9 @@ function createStatement(query) {
       return this;
     },
     async first() {
+      if (/select 1 from beta_access_workspaces where id=\? and alert_revision=/i.test(query)) {
+        return this.bindings[1] === 'initial' && this.bindings[2] === 1 ? { matched: 1 } : null;
+      }
       if (/select id, code_label, state_json/i.test(query) && /from beta_access_workspaces/i.test(query)) {
         return this.bindings[0] === existingWorkspaceHash
           ? {
@@ -715,6 +718,7 @@ const linkedWatchResponse = await watchWorker.fetch(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       accessCode: 'AF-TEST-1234',
+      workspaceRevision: 1, alertRevision: 'initial',
       email: 'student@example.com',
       classYear: 'Freshman',
       roleTrack: 'Software Engineering',
@@ -745,6 +749,7 @@ const initializedWatchResponse = await watchWorker.fetch(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       accessCode: 'AF-NEW-5678',
+      workspaceRevision: 1, alertRevision: 'initial',
       email: 'new-student@example.com',
       classYear: 'Sophomore',
       roleTrack: 'Product Management',
@@ -873,7 +878,7 @@ const issuedWorkspaceSave = await watchWorker.fetch(
   new Request('https://worker.example/workspace', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ accessCode: 'AF-NEW-5678', state: { savedIds: ['example-program'] } }),
+    body: JSON.stringify({ accessCode: 'AF-NEW-5678', revision: 0, state: { savedIds: ['example-program'] } }),
   }),
   env,
   {},

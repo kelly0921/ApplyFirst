@@ -23,7 +23,7 @@ const env = { DB: { batch: statements => statements.map(stmt => stmt.run()), pre
     bind(...values) { args = values; return this; },
     all: () => ({ results: stmt.all(...args) }),
     first: () => stmt.get(...args),
-    run: () => stmt.run(...args),
+    run: () => ({ meta: stmt.run(...args) }),
   };
 } } };
 const reviewed = opportunities.filter(p => p.requiresConfirmation);
@@ -128,10 +128,11 @@ assert.equal((await runProactiveDelivery(env, { dryRun: true, force: true, onboa
 assert.equal((await watch(true, key)).status, 200);
 env.CAPTURE_SERVICE = { fetch: async () => Response.json({ ok: true }) };
 const updateFocus = async watchedProgramIds => {
+  const versions = db.prepare("select revision as workspaceRevision,alert_revision as alertRevision from beta_access_workspaces where id='w'").get();
   const response = await worker.fetch(new Request('https://example.invalid/watch', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      accessCode, email: 'test@example.invalid', classYear: 'all', roleTrack: 'all',
+      ...versions, accessCode, email: 'test@example.invalid', classYear: 'all', roleTrack: 'all',
       sendTiming: 'openOnly', watchedProgramIds, matchingProgramIds: [id], savedProgramIds: [id],
     }),
   }), env);

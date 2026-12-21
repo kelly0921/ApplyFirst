@@ -54,6 +54,12 @@ export default {
         return waitlistConfirmationRedirect(env, confirmation.state);
       }
 
+      if (request.method === 'POST' && url.pathname === '/workspace/verify-recovery' && url.hostname === 'capture.internal') {
+        const payload = await readJson(request);
+        await verifyTurnstile(request, env, payload.turnstileToken, 'recovery');
+        return jsonResponse(request, env, { ok: true });
+      }
+
       if (request.method === 'POST' && url.pathname === '/waitlist') {
         const payload = await readJson(request);
         await verifyTurnstile(request, env, payload.turnstileToken, 'waitlist');

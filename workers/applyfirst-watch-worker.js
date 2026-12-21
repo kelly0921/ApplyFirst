@@ -1,4 +1,5 @@
 import { appliedAiSearchAt, isAppliedAiLead } from './applied-ai-radar.js';
+import { buildAccessEmail } from './access-emails.js';
 import { saveWaitlistRequest } from './applyfirst-capture-worker.js';
 import { opportunities } from '../src/opportunities.js';
 import {
@@ -374,19 +375,45 @@ async function handleRequest(request, env, ctx) {
       return jsonResponse(env, await getBetaWorkspace(env, workspaceCredential(request, url)));
     }
 
-    if (request.method === 'POST' && ['/workspace/load', '/invitations/redeem', '/invitations/logout'].includes(url.pathname)) {
+    if (request.method === 'POST' && ['/workspace/load', '/invitations/redeem', '/invitations/logout',
+      '/recovery/request', '/recovery/redeem', '/devices/code', '/devices/restore'].includes(url.pathname)) {
       const origin = request.headers.get('Origin');
       if (origin && ![publicAppUrl(env), 'https://applyfirst.kellychen.dev',
         'https://applyfirst-careers.pages.dev', url.origin].includes(origin)) {
         throw httpError(403, 'Open ApplyFirst on the official site.');
       }
       const body = await readJson(request, {});
+      if (url.pathname === '/devices/restore') {
+        const device = await deviceDigest(body.device);
+        return jsonResponse(env, await openDeviceTab(env, device));
+      }
+      if (url.pathname === '/devices/code') {
+        const code = normalizeAccessCode(body.accessCode);
+        if (!BETA_WORKSPACE_CODE_PATTERN.test(code) || code.startsWith('AFS-')) throw httpError(403, 'Invalid code.');
+        const hash = await hashAccessCode(code);
+        const owner = await requireActiveBetaInvitation(env, hash);
+        return jsonResponse(env, await startDevice(env, hash, owner.recipientEmailHash, body.remember === true));
+      }
+      if (url.pathname === '/recovery/request') return requestRecovery(request, env, ctx, body).catch(error => {
+        return jsonResponse(env, { ok: false, error: 'Could not request a link. Please retry verification.' },
+          { status: error.status === 403 ? 403 : 503 });
+      });
+      if (url.pathname === '/recovery/redeem') {
+        return jsonResponse(env, await redeemRecovery(env, body.token, body.remember === true));
+      }
       if (url.pathname === '/invitations/redeem') {
-        return jsonResponse(env, await redeemInvitationLink(env, body.token));
+        return jsonResponse(env, await redeemInvitationLink(env, body.token, body.remember === true));
       }
       if (url.pathname === '/invitations/logout') {
-        await env.DB.prepare('delete from beta_invitation_links where session_hash = ?')
-          .bind(await sessionDigest(normalizeAccessCode(body.accessCode))).run();
+        const digest = await sessionDigest(normalizeAccessCode(body.accessCode));
+        await env.DB.batch([
+          env.DB.prepare('delete from beta_invitation_links where session_hash = ?').bind(digest),
+          env.DB.prepare('delete from workspace_recovery where session_hash = ?').bind(digest),
+          env.DB.prepare('delete from workspace_devices where device_hash in (select device_hash from workspace_tabs where session_hash=?)')
+            .bind(digest),
+          ...(body.device ? [env.DB.prepare('delete from workspace_devices where device_hash=?')
+            .bind(await deviceDigest(body.device))] : []),
+        ]);
         return jsonResponse(env, { ok: true });
       }
       return jsonResponse(env, await getBetaWorkspace(env, body.accessCode, body.signupEmail));
@@ -642,7 +669,121 @@ function workspaceCredential(request, url) {
 
 const sessionDigest = value => sha256Hex('applyfirst-session:' + value);
 const linkDigest = value => sha256Hex('applyfirst-invitation:' + value);
+const recoveryDigest = value => sha256Hex('applyfirst-recovery:' + value);
+
+async function takeRecoverySlot(env, bucket, now, limit, cooldown) {
+  const result = await env.DB.prepare(
+    `insert into workspace_recovery_limits(bucket,attempts,last_at,reset_at) values(?,1,?,?)
+     on conflict(bucket) do update set
+       attempts=case when reset_at<=excluded.last_at then 1 else attempts+1 end,
+       reset_at=case when reset_at<=excluded.last_at then excluded.reset_at else reset_at end,
+       last_at=excluded.last_at
+     where reset_at<=excluded.last_at or (attempts<? and last_at<=?)`,
+  ).bind(bucket, now, now + hourMs, limit, now - cooldown).run();
+  return result.meta.changes === 1;
+}
+
+async function requestRecovery(request, env, ctx, body) {
+  if (!env.CAPTURE_SERVICE || !env.EMAIL || !env.ALERT_FROM_EMAIL) throw httpError(503, 'Unavailable');
+  const verification = await env.CAPTURE_SERVICE.fetch('https://capture.internal/workspace/verify-recovery', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ turnstileToken: body.turnstileToken }),
+  });
+  if (!verification.ok || (await verification.json()).ok !== true) throw httpError(403, 'Verification required');
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  // Keep lookup, throttling and provider latency out of the public response.
+  ctx.waitUntil(sendRecovery(env, email, ip).catch(() => console.warn('[ApplyFirst] Recovery delivery failed')));
+  return jsonResponse(env, { ok: true }, { status: 202 });
+}
+
+async function sendRecovery(env, email, ip) {
+  if (email.length > 180 || !/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(email)) return;
+  const now = Date.now();
+  if (!await takeRecoverySlot(env, await sha256Hex('recovery-ip:' + ip), now, 30, 0)) return;
+  const recipient = await hashRecipientEmail(email);
+  if (!await takeRecoverySlot(env, recipient, now, 3, 60000)) return;
+  await env.DB.batch([
+    env.DB.prepare('delete from workspace_recovery_limits where reset_at<=?').bind(now),
+    env.DB.prepare('delete from workspace_recovery where expires_at<=? and coalesce(session_expires_at,0)<=?').bind(now, now),
+  ]);
+  const origin = new URL(env.INVITATION_APP_URL || env.PUBLIC_APP_URL || 'https://applyfirst.kellychen.dev');
+  if (origin.protocol !== 'https:' || origin.username || origin.password) throw new Error('Invalid origin');
+  const token = createSecureToken();
+  const result = await env.DB.prepare(
+    `insert into workspace_recovery(token_hash,workspace_id,recipient_hash,expires_at)
+     select ?,id,recipient_email_hash,? from recoverable_workspaces where recipient_email_hash=?`,
+  ).bind(await recoveryDigest(token), now + 15 * 60000, recipient).run();
+  if (!result.meta.changes) return;
+  const url = origin.origin + '/#recover=' + token;
+  await env.EMAIL.send({
+    to: email, from: { email: env.ALERT_FROM_EMAIL, name: 'ApplyFirst' },
+    ...buildAccessEmail({ kind: 'recovery', url }),
+  });
+}
+
+async function redeemRecovery(env, token, remember) {
+  const invalid = () => httpError(410, 'Request a fresh workspace link.');
+  if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw invalid();
+  const now = Date.now();
+  const session = 'AFS-' + createSecureToken().toUpperCase();
+  const row = await env.DB.prepare(
+    `update workspace_recovery set session_hash=?, session_expires_at=?
+     where token_hash=? and session_hash is null and expires_at>?
+       and workspace_id in (select id from recoverable_workspaces where recipient_email_hash=workspace_recovery.recipient_hash)
+     returning workspace_id,recipient_hash`,
+  ).bind(await sessionDigest(session), now + 12 * hourMs, await recoveryDigest(token), now).first();
+  if (!row) throw invalid();
+  if (remember) {
+    const workspace = await env.DB.prepare('select access_code_hash from beta_access_workspaces where id=?')
+      .bind(row.workspace_id).first();
+    if (!workspace) throw invalid();
+    return startDevice(env, workspace.access_code_hash, row.recipient_hash, true, { session, recovery: true });
+  }
+  return { ok: true, session };
+}
 const hourMs = 3600000;
+
+async function deviceDigest(token) {
+  if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw httpError(403, 'Invalid device.');
+  return sha256Hex('applyfirst-device:' + token);
+}
+
+// A device grant is issued only at sign in, never from an existing tab.
+// Only the first invitation tab can use the confirmed signup shortcut.
+async function startDevice(env, hash, recipient, remember, exchange = null) {
+  const now = Date.now();
+  const device = createSecureToken();
+  const digest = await deviceDigest(device);
+  const statements = [
+    env.DB.prepare('delete from workspace_tabs where expires_at<=?').bind(now),
+    env.DB.prepare('delete from workspace_devices where expires_at<=?').bind(now),
+    env.DB.prepare(`insert into workspace_devices(device_hash,access_code_hash,recipient_hash,recovery,expires_at)
+      select ?,access_code_hash,recipient_email_hash,?,? from beta_invitations
+      where access_code_hash=? and recipient_email_hash is ? and status in ('sent','active')`)
+      .bind(digest, exchange?.recovery ? 1 : 0, now + (remember ? 30 * 24 : 12) * hourMs, hash, recipient ?? null),
+  ];
+  if (exchange) {
+    // The one time exchange was consumed. Retire its temporary credential.
+    const table = exchange.recovery ? 'workspace_recovery' : 'beta_invitation_links';
+    statements.push(env.DB.prepare(`delete from ${table} where session_hash=?`).bind(await sessionDigest(exchange.session)));
+  }
+  await env.DB.batch(statements);
+  const tab = await openDeviceTab(env, digest, exchange?.signupId);
+  return remember ? { ...tab, device } : tab;
+}
+
+async function openDeviceTab(env, digest, signupId = null) {
+  const now = Date.now();
+  const session = 'AFS-' + createSecureToken().toUpperCase();
+  const result = await env.DB.prepare(
+    `insert into workspace_tabs(session_hash,device_hash,expires_at,signup_id)
+     select ?,device_hash,min(expires_at,?),? from active_workspace_devices
+     where device_hash=? and expires_at>? returning expires_at`,
+  ).bind(await sessionDigest(session), now + 12 * hourMs, signupId, digest, now).first();
+  if (!result) throw httpError(403, 'Device session expired.');
+  return { ok: true, session, expiresAt: result.expires_at };
+}
 
 async function issueInvitationLink(env, body) {
   const email = String(body.email || '').trim().toLowerCase();
@@ -674,7 +815,7 @@ async function issueInvitationLink(env, body) {
   return { ok: true, url: origin.origin + '/#invite=' + token, expiresAt: new Date(expires).toISOString() };
 }
 
-async function redeemInvitationLink(env, token) {
+async function redeemInvitationLink(env, token, remember) {
   const invalid = () => httpError(410, 'This link is unavailable. Use your personal invite code.');
   if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw invalid();
   const session = 'AFS-' + createSecureToken().toUpperCase();
@@ -687,21 +828,37 @@ async function redeemInvitationLink(env, token) {
          and i.recipient_email_hash=beta_invitation_links.recipient_email_hash and i.status in ('sent','active'))
        and 1=(select count(*) from beta_invitations i where i.recipient_email_hash=beta_invitation_links.recipient_email_hash
          and i.status in ('sent','active'))
-     returning access_code_hash`,
+     returning access_code_hash,recipient_email_hash,signup_id`,
   ).bind(now, await sessionDigest(session), now + 12 * hourMs, await linkDigest(token), now).first();
   if (!row) throw invalid();
+  if (remember) return startDevice(env, row.access_code_hash, row.recipient_email_hash, true,
+    { session, signupId: row.signup_id });
   return { ok: true, session };
 }
 
 async function linkSession(env, code) {
+  const digest = await sessionDigest(code);
+  const now = Date.now();
+  const tab = await env.DB.prepare(
+    `select d.access_code_hash as hash,t.signup_id as signupId,d.recovery from workspace_tabs t
+     join active_workspace_devices d on t.device_hash=d.device_hash
+     where t.session_hash=? and t.expires_at>? and d.expires_at>?`,
+  ).bind(digest, now, now).first();
+  if (tab) return tab;
   const row = await env.DB.prepare(
     `select l.access_code_hash as hash, l.signup_id as signupId
      from beta_invitation_links l join beta_invitations i on i.access_code_hash=l.access_code_hash
      and i.recipient_email_hash=l.recipient_email_hash
      where l.session_hash=? and l.session_expires_at>? and i.status in ('sent','active')`,
-  ).bind(await sessionDigest(code), Date.now()).first();
-  if (!row) throw httpError(403, 'Session expired. Use your personal invite code.');
-  return row;
+  ).bind(digest, now).first();
+  if (row) return row;
+  const recovered = await env.DB.prepare(
+    `select w.access_code_hash as hash from workspace_recovery r
+     join recoverable_workspaces w on w.id=r.workspace_id and w.recipient_email_hash=r.recipient_hash
+     where r.session_hash=? and r.session_expires_at>?`,
+  ).bind(digest, now).first();
+  if (!recovered) throw httpError(403, 'Session expired. Use your personal invite code.');
+  return recovered;
 }
 
 async function resolveWorkspaceHash(env, code) {
@@ -753,7 +910,7 @@ async function getBetaWorkspace(env, code, signupEmail) {
   const accessCodeHash = session?.hash ?? await hashAccessCode(accessCode);
   const invitation = await requireActiveBetaInvitation(env, accessCodeHash);
   const row = await env.DB.prepare(
-    `select id, code_label, state_json, last_seen_at, updated_at, created_at
+    `select id, code_label, state_json, revision, alert_revision, last_seen_at, updated_at, created_at
      from beta_access_workspaces
      where access_code_hash = ?
      limit 1`,
@@ -762,7 +919,7 @@ async function getBetaWorkspace(env, code, signupEmail) {
     .first();
 
   const state = row ? parseJsonObject(row.state_json) : null;
-  if (session) {
+  if (session && (session.recovery !== 0 || session.signupId)) {
     signupEmail = null;
     if (session.signupId && !state?.betaAlertSetup && !state?.waitlistIntent && env.CAPTURE_DB) {
       try {
@@ -784,6 +941,8 @@ async function getBetaWorkspace(env, code, signupEmail) {
       ok: true,
       exists: false,
       invited: true,
+      revision: 0,
+      alertRevision: 'initial',
       ...(prefill && { prefill }),
       state: null,
     };
@@ -793,6 +952,8 @@ async function getBetaWorkspace(env, code, signupEmail) {
     ok: true,
     exists: true,
     workspaceId: row.id,
+    revision: row.revision,
+    alertRevision: row.alert_revision,
     codeLabel: row.code_label,
     state,
     ...(prefill && { prefill }),
@@ -820,27 +981,38 @@ async function saveBetaWorkspace(env, body) {
     .bind(accessCodeHash)
     .first();
   const invitation = await requireActiveBetaInvitation(env, accessCodeHash);
-  const stateJson = JSON.stringify(normalizeWorkspaceState(body.state));
+  if (!Number.isSafeInteger(body.revision) || body.revision < 0) {
+    throw httpError(428, 'Reload ApplyFirst before saving changes.');
+  }
+  if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) {
+    throw httpError(400, 'Missing workspace state.');
+  }
+  const normalized = normalizeWorkspaceState(body.state);
+  // Fail explicitly rather than accepting a truncated list after a merge.
+  if (normalized.savedIds.length > 1000) throw httpError(413, 'Too many saved programs.');
+  const stateJson = JSON.stringify(normalized);
   const codeLabel = invitation.codeLabel || createAccessCodeLabel(accessCode);
   const workspaceId = existing?.id || crypto.randomUUID();
   const testerSegment = invitation?.testerSegment && invitation.testerSegment !== 'unknown'
     ? invitation.testerSegment
     : existing?.testerSegment || 'unknown';
 
+  let write;
   if (existing?.id) {
-    await env.DB.prepare(
+    write = await env.DB.prepare(
       `update beta_access_workspaces
        set code_label = ?,
-           state_json = ?,
+           revision = revision + 1,
+           state_json = json_set(?, '$.betaAlertSetup', json_extract(state_json,'$.betaAlertSetup')),
            tester_segment = ?,
            last_seen_at = ?,
            updated_at = ?
-       where id = ?`,
+       where id = ? and revision = ?`,
     )
-      .bind(codeLabel, stateJson, testerSegment, now, now, existing.id)
+      .bind(codeLabel, stateJson, testerSegment, now, now, existing.id, body.revision)
       .run();
-  } else {
-    await env.DB.prepare(
+  } else if (body.revision === 0) {
+    write = await env.DB.prepare(
       `insert into beta_access_workspaces (
         id,
         access_code_hash,
@@ -849,15 +1021,17 @@ async function saveBetaWorkspace(env, body) {
         tester_segment,
         last_seen_at,
         updated_at
-      ) values (?, ?, ?, ?, ?, ?, ?)`,
+      ) values (?, ?, ?, ?, ?, ?, ?) on conflict(access_code_hash) do nothing`,
     )
       .bind(workspaceId, accessCodeHash, codeLabel, stateJson, testerSegment, now, now)
       .run();
   }
+  if (!write?.meta.changes) throw httpError(409, 'Workspace changed on another device.');
 
   return {
     ok: true,
     workspaceId,
+    revision: body.revision + 1,
     codeLabel,
     savedAt: now,
   };
@@ -3989,6 +4163,21 @@ async function saveWatchRequest(request, env, ctx) {
   if (BETA_WORKSPACE_CODE_PATTERN.test(accessCode)) {
     workspaceId = await ensureBetaWorkspaceForAlertSetup(env, accessCode);
   }
+  if (!body.alertRevision || typeof body.alertRevision !== 'string' || !Number.isSafeInteger(body.workspaceRevision)) {
+    throw httpError(428, 'Reload ApplyFirst before updating email alerts.');
+  }
+  const prefs = normalizeWorkspaceState({ alertPrefs: {
+    classYear: body.classYear, roleTrack: body.roleTrack || body.interest,
+    priority: body.priority || 'all', sendTiming: body.sendTiming,
+  } }).alertPrefs;
+  // A debounced save from this same form can finish during verification.
+  // Allow that only if the stored draft already matches the submission.
+  const expectedFocus = `select 1 from beta_access_workspaces where id=? and alert_revision=?
+    and (revision=? or json_extract(state_json,'$.alertPrefs')=?)`;
+  const expected = [workspaceId, body.alertRevision, body.workspaceRevision, JSON.stringify(prefs)];
+  if (!await env.DB.prepare(expectedFocus).bind(...expected).first()) {
+    throw httpError(409, 'Review the latest email settings first.');
+  }
   const confirmedLink = body.confirmedLink === true;
   const receipt = {
     source: 'applyfirst-beta-email-alert', firstName: body.firstName, lastName: body.lastName,
@@ -4023,7 +4212,7 @@ async function saveWatchRequest(request, env, ctx) {
       ).bind(workspaceId).all()).results.map(row => row.program_id)
     : uniqueStrings([...arrayify(body.watchedProgramIds), ...watchedPrograms.map(program => program.id)]).slice(0, 50);
 
-  const activationWrite = await env.DB.prepare(
+  const activationInsert = env.DB.prepare(
     `insert into watch_requests (
       id,
       workspace_id,
@@ -4048,7 +4237,8 @@ async function saveWatchRequest(request, env, ctx) {
       status,
       raw_payload_json
     ) select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-    where ? = 0 or not exists (select 1 from watch_requests where workspace_id = ?)`,
+    where (? = 0 or not exists (select 1 from watch_requests where workspace_id = ?))
+      and exists (${expectedFocus})`,
   )
     .bind(
       id,
@@ -4085,11 +4275,27 @@ async function saveWatchRequest(request, env, ctx) {
         alertScope: 'focus_and_explicit_watches',
         notificationConsentAt: cleanString(body.notificationConsentAt || now, 80),
       }),
-      confirmedLink ? 1 : 0, workspaceId,
-    )
-    .run();
+      confirmedLink ? 1 : 0, workspaceId, ...expected,
+    );
 
-  if (confirmedLink && !activationWrite.meta.changes) throw httpError(409, 'Refresh your email settings.');
+  // Commit the replacement and its workspace receipt together. A losing
+  // request must never retire the winning subscription or start delivery.
+  const setup = normalizeWorkspaceState({ betaAlertSetup: {
+    ...prefs, email, phoneNumber: phone, contactMethod: preferredContactMethod,
+    captureStatus: 'Email setup submitted', savedAt: now, watchedProgramIds,
+  } }).betaAlertSetup;
+  const alertRevision = crypto.randomUUID();
+  const [activationWrite] = await env.DB.batch([
+    activationInsert,
+    env.DB.prepare(`update watch_requests set status = 'inactive'
+      where workspace_id = ? and id != ? and status='active' and coalesce(unsubscribed_at,'')=''
+      and exists (select 1 from watch_requests where id=?)`).bind(workspaceId, id, id),
+    env.DB.prepare(`update beta_access_workspaces set alert_revision=?,revision=revision+1,updated_at=?,
+      state_json=json_set(coalesce(state_json,'{}'),'$.betaAlertSetup',json(?),'$.alertPrefs',json(?))
+      where id=? and exists (select 1 from watch_requests where id=?)`)
+      .bind(alertRevision, now, JSON.stringify(setup), JSON.stringify(prefs), workspaceId, id),
+  ]);
+  if (!activationWrite.meta.changes) throw httpError(409, 'Review the latest email settings first.');
   if (confirmedLink) {
     // Keep the same opt-in receipt without another public form submission.
     try {
@@ -4128,19 +4334,6 @@ async function saveWatchRequest(request, env, ctx) {
     await env.DB.batch(programRows);
   }
 
-  if (workspaceId) {
-    await env.DB.prepare(
-      `update watch_requests
-       set status = 'inactive'
-       where workspace_id = ?
-         and id != ?
-         and status = 'active'
-         and (unsubscribed_at is null or unsubscribed_at = '')`,
-    )
-      .bind(workspaceId, id)
-      .run();
-  }
-
   if (shouldRunScheduledProactiveDelivery(env) && email) {
     const onboardingTask = runProactiveDelivery(env, {
       trigger: 'watch_setup',
@@ -4170,6 +4363,7 @@ async function saveWatchRequest(request, env, ctx) {
     id,
     status: 'active',
     workspaceLinked: Boolean(workspaceId),
+    alertRevision,
     captureHandled: true,
     programCount: programRows.length,
     message: 'Focus settings saved. Your Watch list is unchanged.',
@@ -10873,7 +11067,7 @@ function sanitizeClientErrorField(value, maxLength) {
   }
 
   return String(value)
-    .replace(/\b(?:AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]|AFS-[A-F0-9]{64}|invite=[a-f0-9]{64})\b/gi, '[invite-code]')
+    .replace(/\b(?:AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]|AFS-[A-F0-9]{64}|(?:invite|recover)=[a-f0-9]{64})\b/gi, '[invite-code]')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[email]')
     .replace(/https?:\/\/[^\s)\]}>'"]+/gi, '[url]')
     .replace(/[^\S\r\n]+/g, ' ')
@@ -11368,7 +11562,7 @@ function normalizeWorkspaceState(value) {
   const betaOutcome = state.betaOutcome && typeof state.betaOutcome === 'object' ? state.betaOutcome : null;
 
   return {
-    savedIds: uniqueStrings(arrayify(state.savedIds)).slice(0, 100),
+    savedIds: uniqueStrings(arrayify(state.savedIds)),
     watchIntentProgramIds: uniqueStrings(arrayify(state.watchIntentProgramIds)).slice(0, 100),
     alertPrefs: {
       classYear: cleanString(alertPrefs.classYear, 80),

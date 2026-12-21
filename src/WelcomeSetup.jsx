@@ -125,7 +125,7 @@ export function WelcomeSetup({
   );
 }
 
-export function WelcomeComplete({ email, timing, onExplore }) {
+export function WelcomeComplete({ email, timing, onExplore, onExit }) {
   return <section className="welcome-done">
     <div role="status">
       <span><Icon name="check" /></span>
@@ -134,5 +134,6 @@ export function WelcomeComplete({ email, timing, onExplore }) {
       <p>{timing} · Change anytime in My Focus</p>
     </div>
     <button className="welcome-action" onClick={onExplore}>Explore programs <Icon name="arrow" /></button>
+    <button className="welcome-exit" type="button" onClick={onExit}>Sign out</button>
   </section>;
 }
