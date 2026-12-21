@@ -1,7 +1,7 @@
 import { fetchJson, postJson } from './http.js';
 
-function encodeAccessCode(accessCode) {
-  return encodeURIComponent(String(accessCode ?? '').trim());
+export function readWorkspaceData(endpoint, credential) {
+  return fetchJson(endpoint, { headers: { Authorization: 'Bearer ' + credential }, cache: 'no-store' });
 }
 
 // A new invitation has no workspace row until the first save completes.
@@ -12,8 +12,31 @@ export function watchReadiness(syncState) {
   return 'unavailable';
 }
 
-export function loadBetaWorkspace(workerBaseUrl, accessCode) {
-  return fetchJson(`${workerBaseUrl}/workspace?code=${encodeAccessCode(accessCode)}`);
+export function needsFirstSetup(payload) {
+  if (payload.exists === false) return true;
+  const { onboardingProgress: progress, betaAlertSetup } = payload.state ?? {};
+  return progress?.welcomePending === true && !progress.dismissed && !progress.alerted && !betaAlertSetup;
+}
+
+export async function loadBetaWorkspace(workerBaseUrl, accessCode, signupEmail = '') {
+  const payload = await postJson(`${workerBaseUrl}/workspace/load`, { accessCode, signupEmail });
+  if (payload?.ok !== true || (payload.exists !== true &&
+      !(payload.exists === false && payload.invited === true))) {
+    throw new Error('Invalid workspace response.');
+  }
+  return payload;
+}
+
+export function applySignupDefaults(prefs, signup) {
+  if (!signup) return prefs;
+  // Unsupported answers are not evidence of unrestricted eligibility.
+  const years = ['Freshman', 'Sophomore'];
+  const tracks = ['Software Engineering', 'Product Management', 'Design', 'Quant / Finance', 'Access & Prep'];
+  return {
+    ...prefs,
+    classYear: prefs.classYear || (years.includes(signup.classYear) ? signup.classYear : ''),
+    roleTrack: prefs.roleTrack || (tracks.includes(signup.interest) ? signup.interest : ''),
+  };
 }
 
 export function saveBetaWorkspace(workerBaseUrl, accessCode, state) {

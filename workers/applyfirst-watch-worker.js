@@ -45,7 +45,7 @@ const DEFAULT_SCHEDULED_DISCOVERY_SEARCH_LIMIT = 3;
 const DEFAULT_SCHEDULED_DISCOVERY_QUERIES_PER_PROGRAM = 2;
 const DEFAULT_SCHEDULED_DISCOVERY_RESULTS_PER_QUERY = 3;
 const AUTO_SENDABLE_CONFIDENCES = new Set(['high']);
-const BETA_WORKSPACE_CODE_PATTERN = /^AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]$/;
+const BETA_WORKSPACE_CODE_PATTERN = /^(?:AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]|AFS-[A-F0-9]{64})$/;
 const PRODUCT_EVENT_TIME_SQL = "coalesce(nullif(occurred_at, ''), created_at)";
 const STUDENT_WORKSPACE_IDS_SQL = `select id from beta_access_workspaces
   where coalesce(nullif(tester_segment, ''), 'unknown') != 'other'`;
@@ -364,8 +364,31 @@ async function handleRequest(request, env, ctx) {
       });
     }
 
+    if (request.method === 'POST' && url.pathname === '/invitations/issue') {
+      await requireAdminToken(request, env);
+      return jsonResponse(env, await issueInvitationLink(env, await readJson(request, {})), { status: 201 });
+    }
+
     if (request.method === 'GET' && url.pathname === '/workspace') {
-      return jsonResponse(env, await getBetaWorkspace(env, url));
+      return jsonResponse(env, await getBetaWorkspace(env, workspaceCredential(request, url)));
+    }
+
+    if (request.method === 'POST' && ['/workspace/load', '/invitations/redeem', '/invitations/logout'].includes(url.pathname)) {
+      const origin = request.headers.get('Origin');
+      if (origin && ![publicAppUrl(env), 'https://applyfirst.kellychen.dev',
+        'https://applyfirst-careers.pages.dev', url.origin].includes(origin)) {
+        throw httpError(403, 'Open ApplyFirst on the official site.');
+      }
+      const body = await readJson(request, {});
+      if (url.pathname === '/invitations/redeem') {
+        return jsonResponse(env, await redeemInvitationLink(env, body.token));
+      }
+      if (url.pathname === '/invitations/logout') {
+        await env.DB.prepare('delete from beta_invitation_links where session_hash = ?')
+          .bind(await sessionDigest(normalizeAccessCode(body.accessCode))).run();
+        return jsonResponse(env, { ok: true });
+      }
+      return jsonResponse(env, await getBetaWorkspace(env, body.accessCode, body.signupEmail));
     }
 
     if (request.method === 'POST' && url.pathname === '/workspace') {
@@ -389,7 +412,7 @@ async function handleRequest(request, env, ctx) {
     }
 
     if (request.method === 'GET' && url.pathname === '/analytics/program-evidence') {
-      return jsonResponse(env, await getProgramEvidence(env, url));
+      return jsonResponse(env, await getProgramEvidence(env, url, workspaceCredential(request, url)));
     }
 
     if (request.method === 'POST' && url.pathname === '/analytics/program-evidence') {
@@ -398,7 +421,7 @@ async function handleRequest(request, env, ctx) {
     }
 
     if (request.method === 'GET' && url.pathname === '/analytics/application-attempts') {
-      return jsonResponse(env, await getApplicationAttempts(env, url));
+      return jsonResponse(env, await getApplicationAttempts(env, url, workspaceCredential(request, url)));
     }
 
     if (request.method === 'POST' && url.pathname === '/analytics/application-attempts') {
@@ -413,7 +436,7 @@ async function handleRequest(request, env, ctx) {
     }
 
     if (request.method === 'GET' && url.pathname === '/analytics/program-watches') {
-      return jsonResponse(env, await getProgramWatches(env, url));
+      return jsonResponse(env, await getProgramWatches(env, workspaceCredential(request, url)));
     }
 
     if (request.method === 'POST' && url.pathname === '/analytics/program-watches') {
@@ -608,15 +631,126 @@ async function handleRequest(request, env, ctx) {
   }
 }
 
-async function getBetaWorkspace(env, url) {
-  const accessCode = normalizeAccessCode(url.searchParams.get('code'));
+function workspaceCredential(request, url) {
+  const code = url.searchParams.get('code');
+  if (normalizeAccessCode(code).startsWith('AFS-')) throw httpError(403, 'Use a session header.');
+  if (code) return code;
+  const header = request.headers.get('authorization') || '';
+  return header.startsWith('Bearer ') ? header.slice(7) : '';
+}
+
+const sessionDigest = value => sha256Hex('applyfirst-session:' + value);
+const linkDigest = value => sha256Hex('applyfirst-invitation:' + value);
+const hourMs = 3600000;
+
+async function issueInvitationLink(env, body) {
+  const email = String(body.email || '').trim().toLowerCase();
+  if (!email.includes('@') || email.length > 180) throw httpError(400, 'Provide the invited email.');
+  const recipient = await hashRecipientEmail(email);
+  const { results } = await env.DB.prepare(
+    `select access_code_hash from beta_invitations where recipient_email_hash = ?
+     and status in ('sent','active') limit 2`,
+  ).bind(recipient).all();
+  if (results.length !== 1) throw httpError(409, 'Expected exactly one active invitation.');
+  const signup = await env.CAPTURE_DB?.prepare(
+    `select id from waitlist_requests where source = 'applyfirst-waitlist'
+     and email_confirmation_required = 1 and datetime(email_confirmed_at) is not null
+     and lower(trim(email)) = ? order by datetime(email_confirmed_at) desc, id desc limit 1`,
+  ).bind(email).first();
+  const origin = new URL(env.INVITATION_APP_URL || env.PUBLIC_APP_URL || 'https://applyfirst.kellychen.dev');
+  if (origin.protocol !== 'https:' || origin.username || origin.password) throw httpError(503, 'Invalid invitation origin.');
+  const token = createSecureToken();
+  const expires = Date.now() + 48 * hourMs;
+  const result = await env.DB.prepare(
+    `insert into beta_invitation_links(token_hash,access_code_hash,recipient_email_hash,signup_id,expires_at)
+     select ?,access_code_hash,recipient_email_hash,?,? from beta_invitations
+     where access_code_hash=? and recipient_email_hash=? and status in ('sent','active')
+     on conflict(access_code_hash) where redeemed_at is null do update set
+       token_hash=excluded.token_hash, signup_id=excluded.signup_id, expires_at=excluded.expires_at,
+       recipient_email_hash=excluded.recipient_email_hash`,
+  ).bind(await linkDigest(token), signup?.id ?? null, expires, results[0].access_code_hash, recipient).run();
+  if (!result.meta.changes) throw httpError(409, 'Invitation changed. Check the recipient.');
+  return { ok: true, url: origin.origin + '/#invite=' + token, expiresAt: new Date(expires).toISOString() };
+}
+
+async function redeemInvitationLink(env, token) {
+  const invalid = () => httpError(410, 'This link is unavailable. Use your personal invite code.');
+  if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw invalid();
+  const session = 'AFS-' + createSecureToken().toUpperCase();
+  const now = Date.now();
+  // Single conditional write, including the active recipient check, even under concurrent clicks.
+  const row = await env.DB.prepare(
+    `update beta_invitation_links set redeemed_at=?, session_hash=?, session_expires_at=?
+     where token_hash=? and redeemed_at is null and expires_at>?
+       and exists (select 1 from beta_invitations i where i.access_code_hash=beta_invitation_links.access_code_hash
+         and i.recipient_email_hash=beta_invitation_links.recipient_email_hash and i.status in ('sent','active'))
+       and 1=(select count(*) from beta_invitations i where i.recipient_email_hash=beta_invitation_links.recipient_email_hash
+         and i.status in ('sent','active'))
+     returning access_code_hash`,
+  ).bind(now, await sessionDigest(session), now + 12 * hourMs, await linkDigest(token), now).first();
+  if (!row) throw invalid();
+  return { ok: true, session };
+}
+
+async function linkSession(env, code) {
+  const row = await env.DB.prepare(
+    `select l.access_code_hash as hash, l.signup_id as signupId
+     from beta_invitation_links l join beta_invitations i on i.access_code_hash=l.access_code_hash
+     and i.recipient_email_hash=l.recipient_email_hash
+     where l.session_hash=? and l.session_expires_at>? and i.status in ('sent','active')`,
+  ).bind(await sessionDigest(code), Date.now()).first();
+  if (!row) throw httpError(403, 'Session expired. Use your personal invite code.');
+  return row;
+}
+
+async function resolveWorkspaceHash(env, code) {
+  return code.startsWith('AFS-') ? (await linkSession(env, code)).hash : hashAccessCode(code);
+}
+
+// The email is a lookup hint, never authorization or notification consent.
+async function verifiedSignup(env, invitation, signupEmail, workspaceId) {
+  if (typeof signupEmail !== 'string' || signupEmail.trim().length > 180) return null;
+  const email = signupEmail.trim().toLowerCase();
+  if (!env.CAPTURE_DB || !email || !invitation.recipientEmailHash ||
+      await hashRecipientEmail(email) !== invitation.recipientEmailHash) return null;
+
+  try {
+    const links = await env.DB.prepare(
+      `select count(*) as total from beta_invitations
+       where recipient_email_hash = ? and status in ('sent', 'active')`,
+    ).bind(invitation.recipientEmailHash).first();
+    if (links.total !== 1) return null;
+    if (workspaceId && await env.DB.prepare(
+      'select 1 from watch_requests where workspace_id = ? limit 1',
+    ).bind(workspaceId).first()) return null;
+
+    // Only public signups that actually completed confirmation are eligible.
+    // Never import capture receipts, private notes, referral data or consent.
+    return await env.CAPTURE_DB.prepare(
+      `select first_name as firstName, last_name as lastName, lower(trim(email)) as email,
+              class_year as classYear, interest
+       from waitlist_requests
+       where source = 'applyfirst-waitlist' and lower(trim(email)) = ?
+         and email_confirmation_required = 1 and datetime(email_confirmed_at) is not null
+       order by datetime(email_confirmed_at) desc, id desc limit 1`,
+    ).bind(email).first() ?? null;
+  } catch {
+    // A capture outage must not block existing invitations or expose a partial match.
+    console.warn('[ApplyFirst] Waitlist prefill unavailable');
+    return null;
+  }
+}
+
+async function getBetaWorkspace(env, code, signupEmail) {
+  const accessCode = normalizeAccessCode(code);
 
   if (!BETA_WORKSPACE_CODE_PATTERN.test(accessCode)) {
     throw httpError(400, 'A valid beta workspace code is required.');
   }
 
-  const accessCodeHash = await hashAccessCode(accessCode);
-  await requireActiveBetaInvitation(env, accessCodeHash);
+  const session = accessCode.startsWith('AFS-') ? await linkSession(env, accessCode) : null;
+  const accessCodeHash = session?.hash ?? await hashAccessCode(accessCode);
+  const invitation = await requireActiveBetaInvitation(env, accessCodeHash);
   const row = await env.DB.prepare(
     `select id, code_label, state_json, last_seen_at, updated_at, created_at
      from beta_access_workspaces
@@ -626,11 +760,28 @@ async function getBetaWorkspace(env, url) {
     .bind(accessCodeHash)
     .first();
 
+  const state = row ? parseJsonObject(row.state_json) : null;
+  if (session) {
+    signupEmail = null;
+    if (session.signupId && !state?.betaAlertSetup && !state?.waitlistIntent && env.CAPTURE_DB) {
+      try {
+        signupEmail = (await env.CAPTURE_DB.prepare(
+          `select email from waitlist_requests where id=? and source='applyfirst-waitlist'
+           and email_confirmation_required=1 and datetime(email_confirmed_at) is not null`,
+        ).bind(session.signupId).first())?.email;
+      } catch {
+        console.warn('[ApplyFirst] Link prefill unavailable');
+      }
+    }
+  }
+  const prefill = signupEmail && !state?.betaAlertSetup && !state?.waitlistIntent
+    ? await verifiedSignup(env, invitation, signupEmail, row?.id) : null;
   if (!row) {
     return {
       ok: true,
       exists: false,
       invited: true,
+      ...(prefill && { prefill }),
       state: null,
     };
   }
@@ -640,7 +791,8 @@ async function getBetaWorkspace(env, url) {
     exists: true,
     workspaceId: row.id,
     codeLabel: row.code_label,
-    state: parseJsonObject(row.state_json),
+    state,
+    ...(prefill && { prefill }),
     lastSeenAt: row.last_seen_at,
     updatedAt: row.updated_at,
     createdAt: row.created_at,
@@ -654,7 +806,7 @@ async function saveBetaWorkspace(env, body) {
     throw httpError(400, 'A valid beta workspace code is required.');
   }
 
-  const accessCodeHash = await hashAccessCode(accessCode);
+  const accessCodeHash = await resolveWorkspaceHash(env, accessCode);
   const now = new Date().toISOString();
   const existing = await env.DB.prepare(
     `select id, tester_segment as testerSegment
@@ -666,7 +818,7 @@ async function saveBetaWorkspace(env, body) {
     .first();
   const invitation = await requireActiveBetaInvitation(env, accessCodeHash);
   const stateJson = JSON.stringify(normalizeWorkspaceState(body.state));
-  const codeLabel = createAccessCodeLabel(accessCode);
+  const codeLabel = invitation.codeLabel || createAccessCodeLabel(accessCode);
   const workspaceId = existing?.id || crypto.randomUUID();
   const testerSegment = invitation?.testerSegment && invitation.testerSegment !== 'unknown'
     ? invitation.testerSegment
@@ -710,7 +862,7 @@ async function saveBetaWorkspace(env, body) {
 
 async function findBetaInvitationByHash(env, accessCodeHash) {
   return env.DB.prepare(
-    `select tester_segment as testerSegment, status
+    `select tester_segment as testerSegment, status, recipient_email_hash as recipientEmailHash, code_label as codeLabel
      from beta_invitations
      where access_code_hash = ?
      limit 1`,
@@ -746,7 +898,7 @@ async function recordProductEvent(env, body) {
     throw httpError(400, 'Choose a supported beta outcome.');
   }
 
-  const accessCodeHash = await hashAccessCode(accessCode);
+  const accessCodeHash = await resolveWorkspaceHash(env, accessCode);
   await requireActiveBetaInvitation(env, accessCodeHash);
   const workspace = await env.DB.prepare(
     `select id
@@ -990,8 +1142,8 @@ async function getClientErrorLog(env, url) {
   };
 }
 
-async function getProgramEvidence(env, url) {
-  const workspace = await findWorkspaceByAccessCode(env, url.searchParams.get('code'));
+async function getProgramEvidence(env, url, credential) {
+  const workspace = await findWorkspaceByAccessCode(env, credential);
   const programId = cleanString(url.searchParams.get('programId'), 160);
   const whereProgram = programId ? 'and program_id = ?' : '';
   const statement = env.DB.prepare(
@@ -1198,8 +1350,8 @@ async function saveProgramEvidence(env, body) {
   };
 }
 
-async function getApplicationAttempts(env, url) {
-  const workspace = await findWorkspaceByAccessCode(env, url.searchParams.get('code'));
+async function getApplicationAttempts(env, url, credential) {
+  const workspace = await findWorkspaceByAccessCode(env, credential);
   const programId = cleanString(url.searchParams.get('programId'), 160);
   const whereProgram = programId ? 'and program_id = ?' : '';
   const statement = env.DB.prepare(
@@ -1380,8 +1532,8 @@ async function updateApplicationOutcome(env, attemptIdValue, body) {
   return { ok: true, attemptId, outcome, updatedAt: now };
 }
 
-async function getProgramWatches(env, url) {
-  const workspace = await findWorkspaceByAccessCode(env, url.searchParams.get('code'));
+async function getProgramWatches(env, credential) {
+  const workspace = await findWorkspaceByAccessCode(env, credential);
   const subscription = await env.DB.prepare(
     `select class_year as classYear, role_track as roleTrack, priority, send_timing as sendTiming
      from watch_requests
@@ -1531,7 +1683,7 @@ async function findWorkspaceByAccessCode(env, value) {
     throw httpError(400, 'A valid beta workspace code is required.');
   }
 
-  const accessCodeHash = await hashAccessCode(accessCode);
+  const accessCodeHash = await resolveWorkspaceHash(env, accessCode);
   await requireActiveBetaInvitation(env, accessCodeHash);
   const workspace = await env.DB.prepare(
     `select id
@@ -1551,7 +1703,7 @@ async function findWorkspaceByAccessCode(env, value) {
 
 async function ensureBetaWorkspaceForAlertSetup(env, value) {
   const accessCode = normalizeAccessCode(value);
-  const accessCodeHash = await hashAccessCode(accessCode);
+  const accessCodeHash = await resolveWorkspaceHash(env, accessCode);
   const invitation = await requireActiveBetaInvitation(env, accessCodeHash);
   const existing = await env.DB.prepare(
     `select id
@@ -1574,7 +1726,7 @@ async function ensureBetaWorkspaceForAlertSetup(env, value) {
     .bind(
       workspaceId,
       accessCodeHash,
-      createAccessCodeLabel(accessCode),
+      invitation.codeLabel || createAccessCodeLabel(accessCode),
       JSON.stringify(normalizeWorkspaceState({})),
       invitation.testerSegment || 'unknown',
       now,
@@ -10668,7 +10820,7 @@ function sanitizeClientErrorField(value, maxLength) {
   }
 
   return String(value)
-    .replace(/\bAF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]\b/gi, '[invite-code]')
+    .replace(/\b(?:AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]|AFS-[A-F0-9]{64}|invite=[a-f0-9]{64})\b/gi, '[invite-code]')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[email]')
     .replace(/https?:\/\/[^\s)\]}>'"]+/gi, '[url]')
     .replace(/[^\S\r\n]+/g, ' ')
@@ -11198,6 +11350,7 @@ function normalizeWorkspaceState(value) {
         }
       : null,
     onboardingProgress: {
+      welcomePending: onboardingProgress.welcomePending === true,
       browsed: Boolean(onboardingProgress.browsed),
       saved: Boolean(onboardingProgress.saved),
       focused: Boolean(onboardingProgress.focused),

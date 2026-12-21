@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import {
   createApplicationAttempt,
   loadBetaWorkspace,
+  applySignupDefaults,
+  needsFirstSetup,
   watchReadiness,
   saveApplicationOutcome,
   saveBetaWorkspace,
@@ -61,8 +63,9 @@ try {
     const body = options.body ? JSON.parse(options.body) : null;
     requests.push({ method, pathname: url.pathname, search: url.search, body });
 
-    if (method === 'GET' && url.pathname === '/workspace') {
-      assert.equal(url.searchParams.get('code'), accessCode);
+    if (method === 'POST' && url.pathname === '/workspace/load') {
+      assert.equal(url.search, '');
+      assert.equal(body.accessCode, accessCode);
       return json({ ok: true, exists: Boolean(workspaceState), invited: true, state: workspaceState });
     }
 
@@ -105,9 +108,27 @@ try {
     return json({ ok: false, error: 'Unexpected contract request.' }, 404);
   };
 
-  const firstLoad = await loadBetaWorkspace(workerBaseUrl, accessCode);
+  const firstLoad = await loadBetaWorkspace(workerBaseUrl, accessCode, 'signup@example.invalid');
+  assert.equal(requests[0].body.signupEmail, 'signup@example.invalid');
+  const verified = { classYear: 'Freshman', interest: 'Design', email: 'signup@example.invalid' };
+  assert.deepEqual(applySignupDefaults({ sendTiming: 'openOnly' }, verified),
+    { classYear: 'Freshman', roleTrack: 'Design', sendTiming: 'openOnly' });
+  assert.deepEqual(applySignupDefaults({ classYear: 'Sophomore', roleTrack: 'Product Management' }, verified),
+    { classYear: 'Sophomore', roleTrack: 'Product Management' });
+  assert.deepEqual(applySignupDefaults({}, { classYear: 'Junior', interest: 'Not sure yet' }),
+    { classYear: '', roleTrack: '' });
   assert.equal(firstLoad.exists, false);
   assert.equal(firstLoad.invited, true);
+  assert.equal(needsFirstSetup(firstLoad), true);
+  assert.equal(needsFirstSetup({ exists: true, state: {} }), false);
+  const pending = { welcomePending: true };
+  const resume = (progress, betaAlertSetup) => needsFirstSetup({
+    exists: true, state: { onboardingProgress: progress, betaAlertSetup },
+  });
+  assert.equal(resume(pending), true);
+  assert.equal(resume({ ...pending, dismissed: true }), false);
+  assert.equal(resume({ ...pending, alerted: true }), false);
+  assert.equal(resume(pending, { activated: true }), false);
   // The Worker rejects Watch reads until the first workspace POST succeeds.
   for (const state of ['idle', 'loading', 'new', 'creating']) {
     assert.equal(watchReadiness(state), 'pending', state);
@@ -156,9 +177,9 @@ try {
   assert.deepEqual(
     requests.map((request) => `${request.method} ${request.pathname}`),
     [
-      'GET /workspace',
+      'POST /workspace/load',
       'POST /workspace',
-      'GET /workspace',
+      'POST /workspace/load',
       'POST /analytics/program-watches',
       'POST /analytics/program-evidence',
       'POST /analytics/application-attempts',

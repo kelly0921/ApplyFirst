@@ -1,0 +1,90 @@
+.welcome-page {
+  display:grid; place-items:center; min-height:100svh; padding:32px 20px 48px;
+  background:radial-gradient(ellipse at 20% 10%, #e3f6fb, transparent 65%), #f5f8fc;
+  color:#15263e;
+}
+.welcome-card,.welcome-done {
+  position:relative; width:min(100%,960px); min-width:0;
+  background:white; border:1px solid #d8e5ed; border-radius:26px;
+  box-shadow:0 22px 64px #173c5911,0 3px 8px #173c5906;
+}
+.welcome-card {display:grid; grid-template-columns:44fr 56fr}
+.welcome-intro,.welcome-form {min-width:0; padding:clamp(26px,3.6vw,46px)}
+.welcome-intro {
+  border-radius:25px 0 0 25px; background:linear-gradient(149deg,#eafafb,#dbf3fa 60%,#eaf4ff);
+  display:flex; flex-direction:column; justify-content:center; overflow-wrap:anywhere;
+}
+.welcome-brand {display:flex;align-items:center;gap:7px;font-weight:820;font-size:22px;letter-spacing:-.8px;margin-bottom:auto}
+.welcome-brand .brand-mark {width:32px;height:32px}
+.welcome-flight {width:calc(100% + 44px);margin:18px -22px 22px;max-height:202px;overflow:visible}
+.welcome-intro h1,.welcome-form h2,.welcome-done h1 {margin:0;line-height:1.15;letter-spacing:-.04em;color:#14243b}
+.welcome-intro h1 {font-size:clamp(32px,3.45vw,42px)}
+.welcome-intro h1 span {color:#08788b}
+.welcome-intro p,.welcome-done p {font-size:16px;line-height:1.6;margin:15px 0;color:#43556a}
+.welcome-intro ul {display:grid;gap:13px;list-style:none;padding:0;margin:12px 0 auto;font-weight:600;font-size:14px}
+.welcome-intro li {display:flex;align-items:center;gap:10px}
+.welcome-intro li svg {flex:none;padding:3px;border-radius:50%;color:#076f81;background:#c1e9ed;stroke-width:3}
+.welcome-form {display:flex;flex-direction:column;justify-content:center}
+.welcome-form h2 {font-size:28px}
+.welcome-form p {margin:8px 0 0;line-height:1.55;font-size:14px;color:#526279}
+.welcome-form fieldset {display:grid;gap:15px;min-width:0;border:0;padding:0;margin:21px 0 8px;grid-template-columns:minmax(0,1fr)}
+.welcome-form label {display:grid;gap:6px;font-size:14px;font-weight:650;min-width:0}
+.welcome-form input,.welcome-form select {
+  width:100%;min-width:0;font-size:15px;line-height:1.3;color:inherit;font-weight:500;
+  height:46px;border:1px solid #cad7e1;background:#fff;border-radius:11px;padding:0 13px;
+}
+.welcome-choice span {position:relative;display:grid;align-items:center;min-width:0}
+.welcome-choice svg {position:absolute;left:14px;pointer-events:none;color:#34788c}
+.welcome-choice svg:last-child {right:13px;left:auto;color:#51667e}
+.welcome-choice select {appearance:none;cursor:pointer;padding:0 38px 0 45px;text-overflow:ellipsis}
+.welcome-choice select:invalid {color:#596a7e}
+.welcome-contact-fields {display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.welcome-contact-fields label:last-child {grid-column:1/-1}
+.welcome-contact {display:flex;align-items:center;gap:12px;padding:12px 15px;border-radius:12px;background:#f3f7fb;font-size:14px}
+.welcome-contact div {min-width:0;overflow-wrap:anywhere}
+.welcome-contact span {display:block;margin-top:3px;color:#526279}
+.welcome-contact svg {flex:none;color:#34788c}
+.welcome-page button {background:none;color:#067589;font-size:14px;font-weight:650;padding:0;border:0}
+.welcome-contact button {margin-left:auto;padding:8px 0 8px 6px}
+.welcome-form .welcome-consent {font-size:12.5px;line-height:1.5}
+.welcome-form [role=alert] {color:#93384b}
+.welcome-form .turnstile-verification {margin-top:8px}
+.welcome-form .turnstile-widget:empty {min-height:0}
+.welcome-page .welcome-action {
+  margin-top:18px;min-height:50px;display:flex;justify-content:center;align-items:center;gap:9px;
+  background:#087d90;color:white;border-radius:12px;font-weight:700;font-size:16px;width:100%;
+  box-shadow:0 5px 12px #08638920;
+}
+.welcome-page .welcome-action:hover:enabled {background:#05697b}
+.welcome-page .welcome-skip {margin:12px auto -6px;padding:7px 10px;color:#50637b}
+.welcome-page .welcome-exit {position:absolute;top:100%;right:4px;padding:11px 0;color:#50637b;font-weight:500;font-size:13px}
+.welcome-page button:not(.welcome-action):hover {text-decoration:underline}
+.welcome-page button:disabled {opacity:.55;cursor:default;box-shadow:none}
+.welcome-page :focus-visible {outline:3px solid #178598;outline-offset:3px}
+.welcome-done {width:min(100%,480px);text-align:center;padding:38px;overflow-wrap:anywhere}
+.welcome-done span {display:inline-grid;place-items:center;background:#def6f3;border-radius:50%;color:#087d90;width:60px;height:60px;margin-bottom:23px}
+.welcome-done svg {width:30px;height:30px}
+.welcome-done p+p {font-size:14px}
+@media (max-width:740px) {
+  .welcome-page {padding:14px 10px 46px}
+  .welcome-card {grid-template-columns:minmax(0,1fr);max-width:490px}
+  .welcome-intro {border-radius:25px 25px 0 0;position:relative;padding:20px 23px}
+  .welcome-flight {position:absolute;width:115px;top:6px;right:8px;margin:0}
+  .welcome-brand {font-size:18px}
+  .welcome-brand .brand-mark {width:26px;height:26px}
+  .welcome-intro h1 {margin-top:20px;font-size:28px}
+  .welcome-intro p {font-size:14px;margin:8px 0 0;line-height:1.45}
+  .welcome-intro ul {display:none}
+  .welcome-form {padding:22px}
+  .welcome-form h2 {font-size:23px}
+  .welcome-form fieldset {gap:12px;margin-top:15px}
+  .welcome-form input,.welcome-form select {font-size:16px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .welcome-card,.welcome-done {animation:welcome-in .26s ease-out}
+  .welcome-plane {animation:welcome-flight .6s cubic-bezier(.18,.76,.28,1) both}
+  .welcome-done span {animation:welcome-in .32s ease-out both}
+  .welcome-action {transition:background-color .15s,opacity .18s}
+  @keyframes welcome-in {from {opacity:0;transform:translateY(5px)}}
+  @keyframes welcome-flight {from {opacity:0;transform:translate(-18px,10px)}}
+}

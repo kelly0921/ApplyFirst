@@ -6,6 +6,9 @@ import {
   sanitizeClientStackText,
 } from '../src/client-observability.js';
 
+assert.equal(sanitizeClientErrorText('AFS-' + 'A'.repeat(64)), '[invite-code]');
+assert.equal(sanitizeClientErrorText('#invite=' + 'b'.repeat(64)), '#[invite-code]');
+
 const unsafeText = 'AF-SECRET-1234 failed for student@example.com at https://applyfirst.example/private';
 const sanitizedText = sanitizeClientErrorText(unsafeText);
 

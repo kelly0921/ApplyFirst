@@ -15,8 +15,8 @@ export async function postJson(endpoint, body) {
   return payload;
 }
 
-export async function fetchJson(endpoint) {
-  const response = await fetch(endpoint);
+export async function fetchJson(endpoint, options) {
+  const response = await fetch(endpoint, options);
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {

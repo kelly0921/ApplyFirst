@@ -424,6 +424,137 @@ test('manual dry run, scheduled monitoring and direct automatic fallback', async
   await verifyMail(l, l.mail[0], 'watched_program_alert');
 });
 
+test('personal link exchange stays on one workspace, is single-use, and never activates or sends', async t => {
+  const w = lab(t);
+  const c = lab(t, true);
+  w.env.CAPTURE_DB = c.env.DB;
+  const email = 'alex@example.invalid';
+  const accessCode = 'AF-LOCAL-ONLY';
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const recipient = hash('applyfirst-waitlist-email:' + email);
+  const codeHash = hash('applyfirst-beta-workspace:' + accessCode);
+  const register = "insert into beta_invitations(access_code_hash,recipient_email_hash,code_label,status) values(?,?,'...ONLY','sent')";
+  w.run(register, codeHash, recipient);
+  c.run(`insert into waitlist_requests(email,first_name,class_year,interest,email_confirmation_required,email_confirmed_at)
+    values(?,'Alex','Freshman','Design',1,datetime('now'))`, email);
+  const issue = async () => {
+    const { url } = await w.api('/invitations/issue', { email });
+    assert.match(url, /^https:\/\/app\.example\.invalid\/#invite=[a-f0-9]{64}$/);
+    return url.split('=')[1];
+  };
+  const redeem = token => w.request('/invitations/redeem', { token }, false);
+  const load = credential => w.request('/workspace/load', { accessCode: credential }, false);
+  assert.equal((await w.request('/invitations/issue', { email }, false)).status, 401);
+  assert.equal((await w.request('/invitations/issue', { email: 'other@example.invalid' })).status, 409);
+  w.run(register, 'duplicate', recipient);
+  assert.equal((await w.request('/invitations/issue', { email })).status, 409);
+  w.run("delete from beta_invitations where access_code_hash='duplicate'");
+  const replaced = await issue();
+  const token = await issue();
+  assert.equal((await redeem(replaced)).status, 410);
+  assert.equal((await redeem('wrong')).status, 410);
+  assert.equal((await w.request('/invitations/redeem', undefined, false)).status, 404);
+  const responses = await Promise.all([redeem(token), redeem(token)]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 410]);
+  const success = responses.find(r => r.ok);
+  assert.equal(success.headers.get('cache-control'), 'no-store');
+  const { session } = await success.json();
+  const stored = JSON.stringify(w.one('select * from beta_invitation_links'));
+  for (const secret of [accessCode, session, token, email]) assert.ok(!stored.includes(secret));
+  const initial = await (await load(session)).json();
+  assert.equal(initial.prefill.email, email);
+  assert.equal(initial.exists, false);
+  await w.api('/workspace', { accessCode: session, state: { savedIds: [program] } });
+  const manual = await (await load(accessCode)).json();
+  assert.deepEqual(manual.state.savedIds, [program]);
+  assert.equal(manual.codeLabel, '...ONLY');
+  assert.equal((await (await load(session)).json()).workspaceId, manual.workspaceId);
+  for (const path of ['program-watches', 'program-evidence', 'application-attempts']) {
+    const response = await worker.fetch(new Request(base + '/analytics/' + path, {
+      headers: { Authorization: 'Bearer ' + session },
+    }), w.env, {});
+    assert.equal(response.status, 200);
+    assert.equal((await w.request('/analytics/' + path + '?code=' + session)).status, 403);
+  }
+  await w.api('/invitations/logout', { accessCode: session });
+  assert.equal((await load(session)).status, 403);
+  const expired = await issue();
+  w.run('update beta_invitation_links set expires_at=0');
+  assert.equal((await redeem(expired)).status, 410);
+  const next = await (await redeem(await issue())).json();
+  w.run('update beta_invitation_links set session_expires_at=0');
+  assert.equal((await load(next.session)).status, 403);
+  const active = await (await redeem(await issue())).json();
+  const pending = await issue();
+  w.run("update beta_invitations set status='paused'");
+  w.run("update beta_invitations set status='sent'");
+  assert.equal((await redeem(pending)).status, 410);
+  assert.equal((await load(active.session)).status, 403);
+  assert.equal((await load(accessCode)).status, 200);
+  assert.equal(w.one('select count(*) n from watch_requests').n, 0);
+  const reassigned = await issue();
+  w.run('update beta_invitations set recipient_email_hash=?', hash('other'));
+  w.run('update beta_invitations set recipient_email_hash=?', recipient);
+  assert.equal((await redeem(reassigned)).status, 410);
+  const final = await (await redeem(await issue())).json();
+  w.env.PROACTIVE_DELIVERY_ENABLED = 'false';
+  await w.api('/analytics/program-watches', { accessCode: final.session, programId: program, watching: true });
+  assert.equal((await w.api('/analytics/program-watches?code=' + accessCode)).watches[0].isWatching, true);
+  await w.api('/watch', { accessCode: final.session, email, notificationConsentAt: iso(),
+    classYear: 'Freshman', roleTrack: 'Design', sendTiming: 'openOnly' });
+  assert.equal(w.one('select workspace_id from watch_requests').workspace_id, manual.workspaceId);
+  assert.equal(w.one('select count(*) n from beta_access_workspaces').n, 1);
+  assert.equal(w.mail.length + c.mail.length, 0);
+});
+
+test('only a unique active invitation and matching confirmed signup can prefill a workspace', async t => {
+  const w = lab(t);
+  const c = lab(t, true);
+  w.env.CAPTURE_DB = c.env.DB;
+  const accessCode = 'AF-LOCAL-PREFILL';
+  const email = 'student@example.invalid';
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const codeHash = hash('applyfirst-beta-workspace:' + accessCode);
+  const recipient = hash('applyfirst-waitlist-email:' + email);
+  const insert = "insert into beta_invitations(access_code_hash,recipient_email_hash,code_label,status) values(?,?,'test','sent')";
+  w.run(insert, codeHash, recipient);
+  const load = (signupEmail = email) => w.api('/workspace/load', { accessCode, signupEmail });
+  const profile = { firstName: 'Test', lastName: 'Student', email, classYear: 'Sophomore', interest: 'Design' };
+  await c.api('/waitlist', { ...profile, source: 'applyfirst-waitlist', turnstileToken: 'simulation',
+    school: 'Private school', note: 'Not for the workspace', emailConsentAt: iso(), emailConsentText: 'Test' });
+  assert.equal((await load()).prefill, undefined);
+  const confirmation = c.mail[0].text.match(/https:\/\/[^\s]+\/waitlist\/confirm\?token=[a-f0-9]+/)[0];
+  assert.equal((await c.request(confirmation)).status, 303);
+  const result = await w.request('/workspace/load', { accessCode, signupEmail: ' STUDENT@example.invalid ' }, false);
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await result.json()).prefill, profile);
+  assert.equal((await load('someone@example.invalid')).prefill, undefined);
+  assert.equal((await load('')).prefill, undefined);
+  const foreign = await worker.fetch(new Request(base + '/workspace/load', {
+    method: 'POST', headers: { Origin: 'https://other.example.invalid', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ accessCode, signupEmail: email }),
+  }), w.env, {});
+  assert.equal(foreign.status, 403);
+  assert.equal((await w.api('/workspace?code=' + accessCode)).prefill, undefined);
+  assert.equal(w.one('select count(*) n from beta_access_workspaces').n, 0);
+  c.run(`insert into waitlist_requests(email,source,email_confirmation_required,email_confirmed_at)
+         values(?,'applyfirst-beta-email-alert',1,?), (?,'applyfirst-waitlist',0,?)`, email, iso(1), email, iso(1));
+  assert.deepEqual((await load()).prefill, profile);
+  w.run(insert, 'duplicate', recipient);
+  assert.equal((await load()).prefill, undefined);
+  w.run("update beta_invitations set status='paused' where access_code_hash='duplicate'");
+  w.run("insert into beta_access_workspaces(id,access_code_hash,state_json) values('saved',?,?)",
+    codeHash, JSON.stringify({ alertPrefs: { roleTrack: 'Product Management' } }));
+  assert.equal((await load()).state.alertPrefs.roleTrack, 'Product Management');
+  assert.deepEqual((await load()).prefill, profile);
+  w.run("insert into watch_requests(id,workspace_id,status) values('old','saved','inactive')");
+  assert.equal((await load()).prefill, undefined);
+  w.run("update beta_invitations set status='paused'");
+  assert.equal((await w.request('/workspace/load', { accessCode, signupEmail: email }, false)).status, 403);
+  assert.equal(w.one("select count(*) n from watch_requests where status='active'").n, 0);
+  assert.equal(w.mail.length, 0);
+});
+
 test('capture confirmation, owner notice, repeat confirmation and beta activation receipt', async t => {
   const l = lab(t, true);
   const form = {
