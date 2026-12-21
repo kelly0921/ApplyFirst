@@ -1,5 +1,6 @@
 import { mountVerification } from './verification';
 import { WelcomeSetup, WelcomeComplete } from './WelcomeSetup';
+import InvitationOutreach from './InvitationOutreach';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { akunaSessions, confirmationKey, timingConfirmationKey } from './confirmed-watch.js';
@@ -4275,6 +4276,9 @@ function BetaMetricsPanel({
             detail: 'Interested students without a sent or active invitation',
           }} />
         </dl>
+      </BetaMetricSection>
+      <BetaMetricSection title="Invitation Outreach" description="Each address counts separately. A join counts toward the last recorded email before workspace creation. Alerts, saves and Watches reflect current activity.">
+        <InvitationOutreach rows={metrics.outreach} />
       </BetaMetricSection>
       <BetaMetricSection title="Student Value" description="Useful decisions and observable next steps, not setup completion.">
         <dl className="beta-evidence-grid">

@@ -9048,6 +9048,40 @@ a {
   border-bottom: 0;
 }
 
+.outreach-campaign {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
+.beta-participant-table.outreach-table {
+  min-width: 630px;
+  font-variant-numeric: tabular-nums;
+}
+
+.outreach-table tr > :not(:first-child) {
+  text-align: right;
+}
+
+.outreach-table th[scope="row"] {
+  text-transform: none;
+  font-size: 0.78rem;
+  background: transparent;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+}
+
+.outreach-table tfoot tr > * {
+  background: var(--field);
+  color: var(--ink);
+  border-top: 1px solid var(--line-strong);
+  font-weight: 800;
+}
+
 .beta-participant-table td strong,
 .beta-participant-table td span {
   display: block;

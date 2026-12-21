@@ -64,7 +64,26 @@ npm run watch:invites:sync
 
 The local command uses Wrangler's existing Cloudflare login and does not require `WATCH_ADMIN_TOKEN`. Automated environments can still set `WATCH_ADMIN_TOKEN` and `WATCH_WORKER_URL` to sync through the protected Worker API instead.
 
-This makes Maintainer Mode's overall invite counts and the **Interested / Invited From Waitlist / Opened Access / Still Waiting** pipeline measurable without storing raw student identity in analytics. The sync treats the private registry as authoritative and removes stale hash records that are no longer present.
+This makes Maintainer Mode's overall invite counts and the **Interested / Invited From Waitlist / Opened Access / Still Waiting** pipeline measurable without storing raw student identity in analytics. Registry sync retains other records by default. Only use `--prune` with a complete registry, since deleting invitations also removes associated send history.
+
+## Tracking individual sends
+
+Migration 024 adds `beta_invitation_sends`. The first recorded campaign is `2026-12-21-access`. For future manual campaigns, record each successful Gmail send separately. Issuing a link and syncing the registry do not record a send. Preserve the original invitation date when recording reminders.
+
+Verify the single recipient, original code and personal link against their existing hashes before recording the Gmail message ID, campaign, message kind, code and recipient hashes, UTC send time and link expiry in epoch milliseconds. Use a distinct campaign per outreach round. Check for previous sends and an existing workspace before sending. A duplicate database insert cannot prevent a duplicate email.
+
+Run this query on the Watch database for current results.
+
+```sql
+select campaign, message_kind, count(*) as sent, count(joined_at) as joined,
+       sum(alerts_active) as active_email_alerts, sum(saved_count) as saved_programs,
+       sum(watch_count) as watched_programs
+from beta_invitation_outcomes
+group by campaign, message_kind
+order by campaign desc, message_kind;
+```
+
+Each address counts separately. A join means workspace creation and is credited to the latest recorded send at or before creation. This does not establish causation or measure inbox delivery, email opens or clicks. Alerts, saves and Watches reflect current workspace state. The view excludes activity from reassigned codes.
 
 ## Code Format
 

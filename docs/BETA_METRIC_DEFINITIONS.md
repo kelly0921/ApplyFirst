@@ -25,6 +25,12 @@ These dimensions are measured independently. A student may apply more than once,
 - RSA invitations remain in total invitation counts. They count as waitlist conversions only when the same email also submitted the ApplyFirst waitlist.
 - Matching uses one-way namespaced SHA-256 hashes. Raw recipient emails remain in the capture database and private invite registry, not the analytics database.
 
+## Invitation Outreach
+
+Under Beta Intake, Invitation Outreach shows one campaign at a time, starting with the most recent send. This section covers the full campaign even after the 30 day window. The join rate divides attributed workspace creations by recorded sends. Each address counts separately. A student who joins after multiple campaigns counts toward the last recorded send before workspace creation.
+
+Active email alerts count joined workspaces with a current email subscription and consent. Saves and Watches count current program selections across those workspaces. Sent counts come from the [invitation send history](INVITE_CODE_WORKFLOW.md#tracking-individual-sends). Record future manual sends there for them to appear in this report.
+
 ## Student Value
 
 ### Invited

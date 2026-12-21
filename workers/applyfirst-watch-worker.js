@@ -2540,6 +2540,7 @@ async function getBetaAnalyticsSummary(env) {
     programLifecycle,
     proactiveDelivery,
     metricFreshness,
+    outreach,
   ] = await Promise.all([
     env.DB.prepare(
       `select
@@ -2675,6 +2676,7 @@ async function getBetaAnalyticsSummary(env) {
     getProgramLifecycleMetrics(env, since30Days),
     getProactiveDeliveryMetrics(env, since30Days),
     getMetricFreshness(env),
+    getInvitationOutreach(env),
   ]);
 
   return {
@@ -2695,6 +2697,7 @@ async function getBetaAnalyticsSummary(env) {
       segments: waitlistSegments,
     },
     invitations,
+    outreach,
     funnel: normalizeCountRows(funnelResult.results, 'eventName'),
     outcomes: normalizeCountRows(outcomesResult.results, 'outcome'),
     meaningfulOutcomes30Days: Number(meaningfulOutcomesResult?.count || 0),
@@ -3365,6 +3368,23 @@ function normalizeOptionalHash(value, label) {
     throw httpError(400, `${label} must be a 64-character SHA-256 value.`);
   }
   return hash;
+}
+
+async function getInvitationOutreach(env) {
+  try {
+    const { results } = await env.DB.prepare(
+      `select campaign, message_kind as kind, max(sent_at) as lastSentAt,
+        count(*) as sent, count(joined_at) as joined, sum(alerts_active) as alerts,
+        sum(saved_count) as saves, sum(watch_count) as watches
+       from beta_invitation_outcomes
+       group by campaign, message_kind
+       order by lastSentAt desc, campaign, kind`,
+    ).all();
+    return results;
+  } catch {
+    console.warn('[ApplyFirst] Invitation outreach metrics unavailable');
+    return null;
+  }
 }
 
 async function getBetaInvitationMetrics(env, since30Days) {

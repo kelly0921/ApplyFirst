@@ -247,6 +247,41 @@ for (const [entry, status, options, watching, timing] of [
   });
 }
 
+test('outreach attributes joins once and reflects current alert consent and Watches', async t => {
+  const w = lab(t);
+  const student = w.person('outreach');
+  w.run("update beta_invitations set recipient_email_hash='recipient'");
+  const record = (id, campaign, days) => w.run(
+    `insert into beta_invitation_sends select ?,?,'reminder',access_code_hash,
+      recipient_email_hash,?,123 from beta_invitations`, id, campaign, iso(days));
+  record('a', 'first', -5);
+  record('b', 'second', -1);
+  record('c', 'later', 1);
+  assert.throws(() => record('d', 'second', -1), /unique/i);
+  const joined = () => w.one('select * from beta_invitation_outcomes where joined_at is not null');
+  assert.equal(w.one('select count(joined_at) n from beta_invitation_outcomes').n, 1);
+  assert.equal(joined().gmail_message_id, 'b');
+  assert.equal(joined().alerts_active, 0);
+  await student.activate();
+  await student.watch();
+  assert.equal(joined().alerts_active, 1);
+  assert.equal(joined().watch_count, 1);
+  const summary = await w.api('/analytics/summary');
+  assert.equal(summary.outreach.length, 3);
+  const { lastSentAt, ...counts } = summary.outreach.find(row => row.campaign === 'second');
+  assert.ok(lastSentAt);
+  assert.deepEqual(counts, {
+    campaign: 'second', kind: 'reminder', sent: 1, joined: 1, alerts: 1, saves: 0, watches: 1,
+  });
+  assert.equal(summary.outreach[0].campaign, 'later');
+  assert.equal(summary.outreach[0].joined, 0);
+  assert.ok([401, 403].includes((await w.request('/analytics/summary', undefined, false)).status));
+  w.run("update watch_requests set status='unsubscribed'");
+  assert.equal(joined().alerts_active, 0);
+  w.run("update beta_invitations set recipient_email_hash='different'");
+  assert.equal(joined(), undefined);
+});
+
 test('two devices merge independent saves, unsaves, edits during retry and overlapping Focus fields', async t => {
   const w = lab(t);
   const user = w.person('devices');
