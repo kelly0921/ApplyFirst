@@ -11,7 +11,7 @@ The 201 response includes `url` and `expiresAt`. Issuance does not send messages
 ## Access and revocation
 
 - The frontend removes the fragment from the address bar and waits for **Continue to My Focus** before exchanging it. Reloading before continuing requires opening the original link again.
-- Links expire after 48 hours. Reissuing replaces any pending link. A redeemed session lasts up to 12 hours and survives refresh in the same tab when session storage is available. Reissuing does not sign out active sessions.
+- New links expire seven days after issuance. Existing links keep their original expiry. Reissuing replaces any pending link. A redeemed session lasts up to 12 hours and survives refresh in the same tab when session storage is available. Reissuing does not sign out active sessions.
 - Anyone who obtains an unused link can redeem it. Keep links and codes private. Pausing the invitation revokes all its links and sessions and blocks its code. Resuming requires a fresh link. If a personal code itself was disclosed, keep it paused and issue a new code.
 - A confirmed waitlist record can prefill My Focus. A legacy invitation without a confirmed signup still opens the assigned workspace with manual setup. Existing preferences take priority. Opening a link never opts someone into email.
 - Session and link secrets are stored as hashes in D1. The browser uses tab session storage for its session credential and skips the normal local workspace cache. Signing out clears the tab credential and requests server-side revocation.

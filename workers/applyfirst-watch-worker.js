@@ -661,7 +661,7 @@ async function issueInvitationLink(env, body) {
   const origin = new URL(env.INVITATION_APP_URL || env.PUBLIC_APP_URL || 'https://applyfirst.kellychen.dev');
   if (origin.protocol !== 'https:' || origin.username || origin.password) throw httpError(503, 'Invalid invitation origin.');
   const token = createSecureToken();
-  const expires = Date.now() + 48 * hourMs;
+  const expires = Date.now() + 7 * 24 * hourMs;
   const result = await env.DB.prepare(
     `insert into beta_invitation_links(token_hash,access_code_hash,recipient_email_hash,signup_id,expires_at)
      select ?,access_code_hash,recipient_email_hash,?,? from beta_invitations

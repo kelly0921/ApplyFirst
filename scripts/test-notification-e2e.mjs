@@ -447,8 +447,13 @@ test('personal link exchange stays on one workspace, is single-use, and never ac
   w.run(register, codeHash, recipient);
   c.run(`insert into waitlist_requests(email,first_name,class_year,interest,email_confirmation_required,email_confirmed_at)
     values(?,'Alex','Freshman','Design',1,datetime('now'))`, email);
+  const week = 7 * 24 * 60 * 60 * 1000;
   const issue = async () => {
-    const { url } = await w.api('/invitations/issue', { email });
+    const before = Date.now();
+    const { url, expiresAt } = await w.api('/invitations/issue', { email });
+    assert.ok(Date.parse(expiresAt) >= before + week);
+    assert.ok(Date.parse(expiresAt) <= Date.now() + week);
+    assert.equal(w.one('select expires_at from beta_invitation_links where redeemed_at is null').expires_at, Date.parse(expiresAt));
     assert.match(url, /^https:\/\/app\.example\.invalid\/#invite=[a-f0-9]{64}$/);
     return url.split('=')[1];
   };
@@ -489,9 +494,15 @@ test('personal link exchange stays on one workspace, is single-use, and never ac
   }
   await w.api('/invitations/logout', { accessCode: session });
   assert.equal((await load(session)).status, 403);
+  let now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now);
+  const almostExpired = await issue();
+  now += week - 1;
+  assert.equal((await redeem(almostExpired)).status, 200);
   const expired = await issue();
-  w.run('update beta_invitation_links set expires_at=0');
+  now += week;
   assert.equal((await redeem(expired)).status, 410);
+  clock.mock.restore();
   const next = await (await redeem(await issue())).json();
   w.run('update beta_invitation_links set session_expires_at=0');
   assert.equal((await load(next.session)).status, 403);
