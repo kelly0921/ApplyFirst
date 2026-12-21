@@ -1254,6 +1254,10 @@ export const opportunities = [
   },
   {
     id: 'claude-corps-2027',
+    emailHighlight: '$85,000 + benefits · 12-month AI fellowship',
+    emailDescription: 'Build AI tools for a mission-driven organization and teach its team to use them.',
+    emailLocation: 'Full-time in the US. Relocation may be required.',
+    emailEligibility: 'Early career, 18+, with US work authorization without sponsorship.',
     name: 'Claude Corps — Cohort 3',
     organization: 'Anthropic + CodePath',
     category: 'Full-Time Alternative',
@@ -3344,6 +3348,10 @@ export const opportunities = [
   },
   {
     id: 'pear-prime-2027',
+    emailHighlight: 'Selective startup community',
+    emailDescription: 'Connect with peers who want to start companies or lead engineering teams.',
+    emailLocation: 'US. Startup access varies by company.',
+    emailEligibility: 'Computer science students, recent graduates and early-career engineers.',
     name: 'Pear Prime 2027',
     organization: 'Pear VC',
     category: 'Startup / VC Fellowship',
@@ -3513,6 +3521,9 @@ export const opportunities = [
   },
   {
     id: 'recurse-center',
+    emailHighlight: 'Free · 6 or 12 weeks, full-time',
+    emailDescription: 'Build your own projects and learn alongside other programmers.',
+    emailRequirement: 'Submit code you wrote from scratch.',
     name: 'Recurse Center',
     organization: 'Recurse Center',
     category: 'Full-Time Alternative',

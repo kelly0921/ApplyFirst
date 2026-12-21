@@ -1,5 +1,6 @@
 import { appliedAiSearchAt, isAppliedAiLead } from './applied-ai-radar.js';
 import { saveWaitlistRequest } from './applyfirst-capture-worker.js';
+import { opportunities } from '../src/opportunities.js';
 import {
   akunaForms, akunaSessions, allowsProgramEmail, confirmationKey, hasLiveForm,
   headstartId, intakeAcceptsAlerts, needsLiveForm, timingConfirmationKey,
@@ -13,7 +14,6 @@ import {
   classifyDeliveryCandidate,
   classifyOnboardingCandidate,
   evaluateStudentDelivery,
-  formatFocusRoleTrack,
   getDeliveryBatchDisposition,
   getDeadlineDaysRemaining,
   getDeadlineReminderStage,
@@ -8759,6 +8759,9 @@ async function sendProactiveImmediateEmail(env, recipient, prepared, item) {
       programId: proactiveItem.programId,
       programName: proactiveItem.programName,
       organization: proactiveItem.organization,
+      officialUrl: proactiveItem.officialUrl,
+      shortDescription: proactiveItem.shortDescription,
+      eligibilitySummary: proactiveItem.eligibilitySummary,
       candidateType: proactiveItem.status === 'deadline' ? 'deadline' : 'opening',
       confidence: 'high',
       currentStatus: proactiveItem.status,
@@ -8938,31 +8941,32 @@ function shortenDigestDescription(value, limit) {
   return `${clipped.slice(0, wordBoundary > 90 ? wordBoundary : limit - 4).trim()}...`;
 }
 
-function buildDigestMatchLabel(recipient = {}, item = {}) {
-  if (item.isWatching === true) return 'On your watch list';
+const emailCatalog = new Map(opportunities.map(program => [program.id, program]));
+const eligibilityReminder = 'Check the full eligibility requirements on each official program page before applying.';
 
-  const match = matchProgramToFocus(recipient, item);
-  const rawClassYear = cleanString(recipient.classYear, 80);
-  const rawRoleTrack = cleanString(recipient.roleTrack, 120);
-  const classYearIsSpecific = Boolean(rawClassYear) && !/^all(?: class years?)?$/i.test(rawClassYear);
-  const roleTrackIsSpecific = Boolean(rawRoleTrack) && !/^all(?: role tracks?)?$/i.test(rawRoleTrack);
-  const parts = [];
-
-  if (classYearIsSpecific && match.classMatch) parts.push(capitalizeFirst(rawClassYear));
-  if (roleTrackIsSpecific && match.roleMatch) {
-    parts.push(`${capitalizeFirst(formatFocusRoleTrack(rawRoleTrack))} interests`);
-  }
-
-  return parts.length ? parts.join(' · ') : 'Matches your selected preferences';
+function emailDetails(item) {
+  const program = emailCatalog.get(item.programId);
+  // Avoid mixing a different cycle or stale catalog copy into a verified delivery.
+  if (!program || ![true, 1].includes(item.verified) ||
+      item.officialUrl !== (program.applicationUrl || program.url) ||
+      item.shortDescription !== program.description || item.eligibilitySummary !== program.eligibilitySummary) return {};
+  const description = program.emailDescription || buildDigestDescription(item);
+  const funding = program.funding;
+  const duration = program.programDuration?.replace(/^(\d+) (Months|Weeks|Days)$/i, value => value.toLowerCase());
+  const usable = value => value && value.length <= 65 &&
+      !/no compensation stated|not (?:stated|specified|confirmed|listed|disclosed)|unknown|tbd|check (?:the )?official|\b20\d\d\b/i.test(value) &&
+      !description.toLowerCase().includes(value.toLowerCase());
+  return {
+    description,
+    facts: program.emailHighlight || [funding, duration].filter(usable).join(' · '),
+    location: program.emailLocation || (usable(program.location) ? program.location : ''),
+    requirement: program.emailRequirement,
+    eligibility: program.emailEligibility,
+  };
 }
 
 function withIndefiniteArticle(value) {
   return `${/^[aeiou]/i.test(value) ? 'an' : 'a'} ${value}`;
-}
-
-function capitalizeFirst(value) {
-  const normalized = cleanString(value, 160);
-  return normalized ? normalized[0].toUpperCase() + normalized.slice(1) : '';
 }
 
 function buildDeliveryEligibilityState(item = {}, recipient = {}) {
@@ -8978,27 +8982,21 @@ function buildDeliveryEligibilityState(item = {}, recipient = {}) {
     ))
   );
 
-  if (classYearMatches) {
-    return {
-      note: 'Your class year matches. Confirm the remaining requirements on the official source.',
-      hasKnownPartialMatch: true,
-    };
+  return { hasKnownPartialMatch: classYearMatches };
+}
+
+function buildDigestEligibilityNote(item, recipient, details) {
+  const years = normalizeDeliveryEligibilityList(item.classYears);
+  if (years.length && !years.some(year => /^all(?: class years?)?$/i.test(year)) &&
+      !buildDeliveryEligibilityState(item, recipient).hasKnownPartialMatch) {
+    return [`Listed class years: ${years.join(', ')}.`, details.eligibility].filter(Boolean).join(' ');
   }
-
-  return {
-    note: 'Confirm eligibility on the official program page.',
-    hasKnownPartialMatch: false,
-  };
-}
-
-function buildDeliveryEligibilityNote(item = {}, recipient = {}) {
-  return buildDeliveryEligibilityState(item, recipient).note;
-}
-
-function buildDigestEligibilityNote(item = {}, recipient = {}) {
-  return buildDeliveryEligibilityState(item, recipient).hasKnownPartialMatch
-    ? 'Your class year matches'
-    : 'Confirm on the official program page';
+  if (details.eligibility) return details.eligibility;
+  if (![true, 1].includes(item.verified)) return '';
+  // Never clip a qualification or its exceptions to fit the email.
+  const summary = String(item.eligibilitySummary || '').trim();
+  return summary.length <= 165 && /\b(must|requires?|only|at least|mandatory)\b/i.test(summary) &&
+    !/\b20\d\d\b/i.test(summary) ? summary : '';
 }
 
 function shouldShowDigestEligibility(copyState = {}) {
@@ -11423,6 +11421,79 @@ function normalizeWorkspaceState(value) {
   };
 }
 
+// Inline styling and real text keep the hierarchy intact with images disabled.
+function notificationLayout(label, title, intro, cards, footer) {
+  // Inline borders and gaps also separate cards in clients that strip styles or invert colors.
+  return `<!doctype html><html lang="en"><head>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <style>
+    @media (prefers-color-scheme: dark) {
+      .af-page,.af-stack{background:#080f19!important}
+      .af-head,.af-foot{background:#142334!important;color:#eff6ff!important}
+      .af-card{background:#1b2b3e!important;border-color:#5e768d!important;border-top-color:#72c9d6!important;color:#e2edf6!important}
+      .af-card h2,.af-head h1,.af-date{color:#fff!important}
+      .af-card p,.af-card td,.af-head p,.af-foot p{color:#e2edf6!important}
+      .af-card th,.af-card .af-muted,.af-card .af-feedback{color:#b9cbdd!important}
+      .af-card table,.af-feedback{border-color:#4a6076!important}
+      .af-card .af-highlight,.af-card a,.af-foot a{color:#86dfed!important}
+      .af-card .af-cta{background:#93e0eb!important;color:#0b2834!important}
+    }
+    </style></head><body style="margin:0">
+    <div class="af-page" style="background:#eef2f6;padding:12px 0">
+    <div style="max-width:640px;margin:auto;font:15px/1.5 Arial,sans-serif;color:#15243a;overflow-wrap:anywhere">
+      <div class="af-head" style="background:#fff;border-radius:14px 14px 0 0;padding:16px 5%">
+        <strong style="font-size:17px">${escapeHtml(label)}</strong>
+        <h1 style="font-size:25px;line-height:1.2;letter-spacing:-.5px;margin:6px 0 0">${escapeHtml(title)}</h1>
+        ${intro ? `<p style="margin:8px 0 0;color:#36526a;font-size:16px">${escapeHtml(intro)}</p>` : ''}
+      </div>
+      <div class="af-stack" style="background:#f4f7f9;padding:0 3% 22px">${cards}</div>
+      <div class="af-foot" style="background:#fff;border-radius:0 0 14px 14px;padding:18px 5%;color:#526478;font-size:13px">${footer}</div>
+    </div></div></body></html>`;
+}
+
+function notificationCard(content) {
+  return `<div style="height:22px;line-height:22px" aria-hidden="true">&nbsp;</div>
+    <div class="af-card" style="background:#fff;border:1px solid #d6e1e7;border-top:3px solid #458497;border-radius:13px;padding:19px 4%">${content}</div>`;
+}
+
+function notificationDetails(card) {
+  const rows = [
+    [card.timingLabel, card.timingValue],
+    ['Location', card.location],
+    ['Eligibility', card.eligibilityNote],
+    ['To apply', card.requirement],
+  ];
+  return `<table cellpadding="0" cellspacing="0" width="100%" style="margin:12px 0 0;border-top:1px solid #d6e1e7;border-collapse:collapse;font:15px/1.45 Arial,sans-serif;color:#35495c">
+    ${rows.map(([label, value], i) => !value ? '' : `<tr>
+      <th scope="row" align="left" valign="top" width="26%" style="padding:8px 10px 0 0;color:#506479;font-size:14px">${escapeHtml(label)}</th>
+      <td valign="top" style="padding:8px 0 0">${i === 0 ? `<strong class="af-date">${escapeHtml(value)}</strong>` : escapeHtml(value)}</td>
+    </tr>`).join('')}</table>`;
+}
+
+function notificationActions(sourceUrl, programUrl, secondaryLabel) {
+  return `<p style="margin:14px 0 8px;font-size:14px;font-weight:bold">
+    <a class="af-cta" href="${escapeHtml(sourceUrl)}" style="display:inline-block;background:#10647a;color:#fff;text-decoration:none;border-radius:8px;padding:11px 14px;margin-right:12px">View Official Source</a>
+    <a href="${escapeHtml(programUrl)}" style="display:inline-block;color:#11627d;padding:10px 0">${escapeHtml(secondaryLabel)}</a>
+  </p>`;
+}
+
+function notificationFeedback(links, digest) {
+  if (!links.useful) return '';
+  const link = (url, label) => `<a href="${escapeHtml(url)}" style="display:inline-block;color:#11627d;padding:4px 0;margin-right:10px">${label}</a>`;
+  return `<div class="af-feedback" style="border-top:1px solid #e2e9ef;padding-top:8px;font-size:13px;color:#43566a">
+    <strong>${digest ? 'Good match?' : 'Was this alert useful?'}</strong>
+    ${link(links.useful, digest ? 'Yes' : 'Useful')}
+    ${link(links.notRelevant, digest ? 'No' : 'Not relevant')}
+    ${link(links.alreadyKnew, 'Already knew')}
+    ${link(links.inaccurate, digest ? 'Report incorrect info' : 'Information looks wrong')}
+  </div>`;
+}
+
+function notificationUnsubscribe(url) {
+  return `<a href="${escapeHtml(url)}" style="color:#11627d">Unsubscribe from ApplyFirst alerts</a>.`;
+}
+
 function buildAlertMessage(env, candidate, recipient, proactiveContext = null) {
   const programName = candidate.programName || candidate.title || 'Tracked Program';
   const sourceUrl = candidate.url || publicAppUrl(env);
@@ -11451,7 +11522,7 @@ function buildAlertMessage(env, candidate, recipient, proactiveContext = null) {
     '',
     'Why you are seeing this:',
     matchExplanation,
-    alertCopy.eligibilityNote,
+    ...[alertCopy.facts, alertCopy.location, alertCopy.requirement, alertCopy.eligibilityNote].filter(Boolean),
     '',
     `Applications: ${alertCopy.applicationStatus}`,
     `${alertCopy.timingLabel}: ${alertCopy.timingValue}`,
@@ -11470,44 +11541,20 @@ function buildAlertMessage(env, candidate, recipient, proactiveContext = null) {
     '',
     `Unsubscribe from ApplyFirst alerts: ${unsubscribeUrl}`,
   ].join('\n');
-  const html = `
-    <div style="margin:0;padding:0;background:#f6f8fb">
-      <div style="max-width:620px;margin:0 auto;padding:28px 18px;font-family:Inter,Arial,sans-serif;color:#17212f;line-height:1.55">
-        <div style="background:#ffffff;border:1px solid #dce5ee;border-radius:14px;padding:24px;box-shadow:0 12px 30px rgba(23,33,47,0.06)">
-          <p style="margin:0 0 10px;color:#0f7f96;font-size:12px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase">ApplyFirst ${escapeHtml(alertCopy.label)}</p>
-          <h1 style="margin:0 0 12px;font-size:24px;line-height:1.22;color:#111827">${escapeHtml(alertCopy.headline)}</h1>
-          <p style="margin:0 0 18px;color:#425066;font-size:15px">${escapeHtml(alertCopy.summary)}</p>
-          <div style="margin:0 0 20px;padding:14px 16px;border-radius:10px;background:#f7fbfc;border:1px solid #dcebf0">
-            <p style="margin:0 0 8px;color:#111827;font-size:14px;font-weight:800">Why you are seeing this</p>
-            <p style="margin:0 0 10px;color:#425066;font-size:14px">${escapeHtml(matchExplanation)}</p>
-            <p style="margin:0 0 10px;color:#5b6472;font-size:13px">${escapeHtml(alertCopy.eligibilityNote)}</p>
-            <p style="margin:0 0 4px;color:#425066;font-size:14px"><strong style="color:#17212f">Applications:</strong> ${escapeHtml(alertCopy.applicationStatus)}</p>
-            <p style="margin:0 0 4px;color:#425066;font-size:14px"><strong style="color:#17212f">${escapeHtml(alertCopy.timingLabel)}:</strong> ${escapeHtml(alertCopy.timingValue)}</p>
-            <p style="margin:0;color:#5b6472;font-size:12px;font-weight:700">${escapeHtml(alertCopy.trustLine)}</p>
-          </div>
-          <p style="margin:0 0 20px">
-            <a href="${escapeHtml(trackedSourceUrl)}" style="display:inline-block;background:#17212f;color:#ffffff;text-decoration:none;border-radius:8px;padding:11px 18px;font-size:14px;font-weight:800">View Official Source</a>
-            <a href="${escapeHtml(programUrl)}" style="display:inline-block;margin-left:10px;color:#0f7f96;text-decoration:none;font-size:13px;font-weight:800">View in ApplyFirst</a>
-          </p>
-          <p style="margin:0 0 14px;color:#5b6472;font-size:13px"><strong style="color:#17212f">Beta alert:</strong> ${escapeHtml(alertCopy.betaNote)}</p>
-          ${feedbackUrls.useful ? `
-          <div style="margin:0 0 18px;padding-top:16px;border-top:1px solid #e5e7eb">
-            <p style="margin:0 0 9px;color:#17212f;font-size:13px;font-weight:800">Was this alert useful?</p>
-            <p style="margin:0;color:#5b6472;font-size:12px;line-height:1.8">
-              <a href="${escapeHtml(feedbackUrls.useful)}" style="color:#0f7f96">Useful</a>
-              &nbsp;·&nbsp;
-              <a href="${escapeHtml(feedbackUrls.notRelevant)}" style="color:#0f7f96">Not relevant</a>
-              &nbsp;·&nbsp;
-              <a href="${escapeHtml(feedbackUrls.alreadyKnew)}" style="color:#0f7f96">Already knew</a>
-              &nbsp;·&nbsp;
-              <a href="${escapeHtml(feedbackUrls.inaccurate)}" style="color:#0f7f96">Information looks wrong</a>
-            </p>
-          </div>` : ''}
-          <p style="margin:0;color:#6b7280;font-size:12px">You are receiving this through your ApplyFirst alert setup. <a href="${escapeHtml(unsubscribeUrl)}" style="color:#2563eb">Unsubscribe from ApplyFirst alerts</a>.</p>
-        </div>
-      </div>
-    </div>
-  `;
+  const card = notificationCard(`
+    <p style="margin:0 0 6px"><strong>Applications:</strong> ${escapeHtml(alertCopy.applicationStatus)}</p>
+    <p style="margin:0 0 15px;font-size:13px;color:#526478">${escapeHtml(alertCopy.trustLine)}</p>
+    <strong>Why you are seeing this</strong>
+    <p style="margin:4px 0;color:#34455a">${escapeHtml(matchExplanation)}</p>
+    ${alertCopy.facts ? `<p class="af-highlight" style="margin:8px 0;color:#185f71;font-weight:bold">${escapeHtml(alertCopy.facts)}</p>` : ''}
+    ${notificationDetails(alertCopy)}
+    ${notificationActions(trackedSourceUrl, programUrl, 'View in ApplyFirst')}
+    <p style="margin:0 0 14px;color:#526478;font-size:13px"><strong>Beta alert:</strong> ${escapeHtml(alertCopy.betaNote)}</p>
+    ${notificationFeedback(feedbackUrls, false)}`);
+  const html = notificationLayout(
+    `ApplyFirst ${alertCopy.label}`, alertCopy.headline, alertCopy.summary, card,
+    `You are receiving this through your ApplyFirst alert setup. ${notificationUnsubscribe(unsubscribeUrl)}`,
+  );
 
   return {
     subject,
@@ -11535,84 +11582,75 @@ function buildProactiveDigestMessage(env, recipient, prepared, items) {
     : buildDigestFocusSummary(recipient);
   const libraryUrl = publicAppUrl(env);
   const unsubscribeUrl = buildUnsubscribeUrl(env, recipient);
-  const textItems = items.flatMap((item, index) => {
-    const links = buildProactiveDeliveryLinks(env, prepared, item);
-    const shortDescription = buildDigestDescription(item);
-    const copyState = buildDeliveryCopyState(item);
-    const matchLabel = buildDigestMatchLabel(recipient, item);
-    const eligibilityNote = shouldShowDigestEligibility(copyState)
-      ? buildDigestEligibilityNote(item, recipient)
-      : '';
-    return [
-      `${index + 1}. ${copyState.purposeLabel}: ${item.programName}${item.organization ? ` — ${item.organization}` : ''}`,
-      shortDescription,
-      `Why it fits: ${matchLabel}`,
-      eligibilityNote ? `Eligibility: ${eligibilityNote}` : '',
-      `${copyState.timingLabel}: ${copyState.timingValue}`,
-      `Next step: ${buildDeliveryNextStep(item, recipient)}`,
-      `Official source: ${links.source}`,
-      `${getSecondaryDeliveryCtaLabel(item)}: ${links.program}`,
-      `Good match? Yes ${links.useful} | No ${links.notRelevant} | Already knew ${links.alreadyKnew}`,
-      `Report incorrect info: ${links.inaccurate}`,
-      '',
-    ];
+  // Both formats share one ordered list so content and engagement links stay paired.
+  const cards = items.map(item => {
+    const copy = buildDeliveryCopyState(item);
+    const actionable = shouldShowDigestEligibility(copy);
+    const details = actionable ? emailDetails(item) : {};
+    const open = ['current_open', 'current_open_with_deadline'].includes(copy.stateKey);
+    const reminder = item.deliveryIntent === 'deadline_soon' && copy.deadlineVerified;
+    return {
+      links: buildProactiveDeliveryLinks(env, prepared, item),
+      programName: item.programName,
+      organization: item.organization === item.programName ? '' : item.organization,
+      purpose: copy.purposeLabel,
+      timingLabel: copy.timingLabel,
+      timingValue: copy.timingValue.replace(/^Applications are rolling; the (.+) batch is accepting applications and may fill before it begins$/, 'Rolling. The $1 batch may fill early.'),
+      shortDescription: details.description || buildDigestDescription(item),
+      facts: details.facts,
+      location: details.location,
+      requirement: details.requirement,
+      eligibilityNote: actionable ? buildDigestEligibilityNote(item, recipient, details) : '',
+      matchLabel: item.isWatching === true ? 'On your watch list' : '',
+      nextStep: open && !reminder
+        ? (item.repeatCycle ? 'Applications are open again.' : '')
+        : buildDeliveryNextStep(item, recipient),
+      secondaryCtaLabel: getSecondaryDeliveryCtaLabel(item),
+    };
   });
   const text = [
-    subject,
-    '',
-    focusSummary,
-    '',
-    ...textItems,
+    subject, '', focusSummary, '',
+    ...cards.flatMap((card, index) => [
+      `${index + 1}. ${card.purpose}: ${card.programName}${card.organization ? ` — ${card.organization}` : ''}`,
+      `${card.timingLabel}: ${card.timingValue}`,
+      card.shortDescription,
+      card.facts,
+      card.location && `Location: ${card.location}`,
+      card.requirement && `To apply: ${card.requirement}`,
+      card.matchLabel,
+      card.eligibilityNote && `Eligibility: ${card.eligibilityNote}`,
+      card.nextStep,
+      `Official source: ${card.links.source}`,
+      `${card.secondaryCtaLabel}: ${card.links.program}`,
+      `Good match? Yes ${card.links.useful} | No ${card.links.notRelevant} | Already knew ${card.links.alreadyKnew}`,
+      `Report incorrect info: ${card.links.inaccurate}`,
+    ].filter(Boolean).concat('')),
     ...(isOnboarding ? [`Browse all matching programs: ${libraryUrl}`, ''] : []),
+    eligibilityReminder,
     `Unsubscribe from ApplyFirst alerts: ${unsubscribeUrl}`,
   ].join('\n');
-  const htmlItems = items.map((item) => {
-    const links = buildProactiveDeliveryLinks(env, prepared, item);
-    const shortDescription = buildDigestDescription(item);
-    const copyState = buildDeliveryCopyState(item);
-    const matchLabel = buildDigestMatchLabel(recipient, item);
-    const eligibilityNote = shouldShowDigestEligibility(copyState)
-      ? buildDigestEligibilityNote(item, recipient)
-      : '';
-    const secondaryCtaLabel = getSecondaryDeliveryCtaLabel(item);
-    return `
-      <div style="padding:18px 0;border-top:1px solid #e5e7eb">
-        <p style="margin:0 0 4px;color:#0f7f96;font-size:12px;font-weight:800;text-transform:uppercase">${escapeHtml(copyState.purposeLabel)}</p>
-        <h2 style="margin:0 0 4px;color:#111827;font-size:19px;line-height:1.3">${escapeHtml(item.programName)}</h2>
-        ${item.organization ? `<p style="margin:0 0 10px;color:#5b6472;font-size:13px">${escapeHtml(item.organization)}</p>` : ''}
-        ${shortDescription ? `<p style="margin:0 0 8px;color:#425066;font-size:14px">${escapeHtml(shortDescription)}</p>` : ''}
-        <p style="margin:0 0 5px;color:#425066;font-size:14px"><strong style="color:#17212f">Why it fits:</strong> ${escapeHtml(matchLabel)}</p>
-        ${eligibilityNote ? `<p style="margin:0 0 5px;color:#5b6472;font-size:13px"><strong style="color:#425066">Eligibility:</strong> ${escapeHtml(eligibilityNote)}</p>` : ''}
-        <p style="margin:0 0 12px;color:#425066;font-size:14px"><strong style="color:#17212f">${escapeHtml(copyState.timingLabel)}:</strong> ${escapeHtml(copyState.timingValue)}</p>
-        <p style="margin:0 0 14px;color:#425066;font-size:14px">${escapeHtml(buildDeliveryNextStep(item, recipient))}</p>
-        <p style="margin:0 0 12px">
-          <a href="${escapeHtml(links.source)}" style="display:inline-block;background:#17212f;color:#ffffff;text-decoration:none;border-radius:8px;padding:10px 15px;font-size:13px;font-weight:800">View Official Source</a>
-          <a href="${escapeHtml(links.program)}" style="display:inline-block;margin-left:8px;color:#0f7f96;text-decoration:none;font-size:13px;font-weight:800">${escapeHtml(secondaryCtaLabel)}</a>
-        </p>
-        <p style="margin:0 0 4px;color:#6b7280;font-size:12px">
-          <strong style="color:#425066">Good match?</strong>
-          &nbsp;<a href="${escapeHtml(links.useful)}" style="color:#0f7f96">Yes</a>
-          &nbsp;·&nbsp;<a href="${escapeHtml(links.notRelevant)}" style="color:#0f7f96">No</a>
-          &nbsp;·&nbsp;<a href="${escapeHtml(links.alreadyKnew)}" style="color:#0f7f96">Already knew</a>
-        </p>
-        <p style="margin:0;color:#8a94a3;font-size:11px"><a href="${escapeHtml(links.inaccurate)}" style="color:#6b7280">Report incorrect info</a></p>
-      </div>`;
-  }).join('');
-  const html = `
-    <div style="margin:0;padding:0;background:#f6f8fb">
-      <div style="max-width:620px;margin:0 auto;padding:28px 18px;font-family:Inter,Arial,sans-serif;color:#17212f;line-height:1.55">
-        <div style="background:#ffffff;border:1px solid #dce5ee;border-radius:14px;padding:24px;box-shadow:0 12px 30px rgba(23,33,47,0.06)">
-          <p style="margin:0 0 8px;color:#0f7f96;font-size:12px;font-weight:800;text-transform:uppercase">${escapeHtml(headerLabel)}</p>
-          <h1 style="margin:0 0 10px;font-size:24px;line-height:1.22;color:#111827">${escapeHtml(subject)}</h1>
-          <p style="margin:0 0 4px;color:#425066;font-size:14px">${escapeHtml(focusSummary)}</p>
-          ${htmlItems}
-          ${isOnboarding ? `<p style="margin:16px 0 0"><a href="${escapeHtml(libraryUrl)}" style="display:inline-block;background:#0f7f96;color:#ffffff;text-decoration:none;border-radius:8px;padding:10px 15px;font-size:13px;font-weight:800">Browse Full Library</a></p>` : ''}
-          <p style="margin:16px 0 0;color:#6b7280;font-size:12px"><a href="${escapeHtml(unsubscribeUrl)}" style="color:#2563eb">Unsubscribe from ApplyFirst alerts</a>.</p>
-        </div>
-      </div>
-    </div>`;
-
+  const html = renderDigestHtml(headerLabel, subject, focusSummary, cards, isOnboarding ? libraryUrl : '', unsubscribeUrl);
   return { subject, text, html, unsubscribeUrl };
+}
+
+function renderDigestHtml(headerLabel, subject, focusSummary, cards, libraryUrl, unsubscribeUrl) {
+  const allOpen = cards.length > 0 && cards.every(card => card.purpose === 'Open Now');
+  const title = allOpen && libraryUrl
+    ? `${cards.length} ${cards.length === 1 ? 'program' : 'programs'} open now`
+    : subject;
+  const content = cards.map(card => notificationCard(`
+    <p class="af-muted" style="margin:0;font-size:14px;color:#506479">${[card.organization, allOpen && libraryUrl ? '' : card.purpose, card.matchLabel].filter(Boolean).map(escapeHtml).join(' · ')}</p>
+    <h2 style="font-size:23px;line-height:1.24;margin:4px 0 9px;letter-spacing:-.4px">${escapeHtml(card.programName)}</h2>
+    ${card.facts ? `<p class="af-highlight" style="margin:8px 0;color:#125d70;font-size:16px;font-weight:bold">${escapeHtml(card.facts)}</p>` : ''}
+    ${card.shortDescription ? `<p style="margin:9px 0;font-size:16px;color:#34455a">${escapeHtml(card.shortDescription)}</p>` : ''}
+    ${notificationDetails(card)}
+    ${card.nextStep ? `<p style="margin:9px 0 0;color:#34455a">${escapeHtml(card.nextStep)}</p>` : ''}
+    ${notificationActions(card.links.source, card.links.program, card.secondaryCtaLabel)}
+    ${notificationFeedback(card.links, true)}`)).join('');
+  const browse = libraryUrl
+    ? `<p style="margin:0 0 12px;font-size:15px;font-weight:bold"><a href="${escapeHtml(libraryUrl)}" style="color:#11627d">Browse Full Library</a></p>`
+    : '';
+  return notificationLayout(headerLabel, title, '', content, browse + escapeHtml(focusSummary) + ' ' + eligibilityReminder + '<br>' + notificationUnsubscribe(unsubscribeUrl));
 }
 
 function buildProactiveDeliveryLinks(env, prepared, item) {
@@ -11674,12 +11712,13 @@ function buildStudentAlertCopy(candidate, recipient = {}) {
       : verifiedDeadline
         ? 'has a verified deadline'
         : 'has a monitoring update';
+  const details = verifiedOpen || verifiedDeadline ? emailDetails(candidate) : {};
   const summary = deadlineReminder
     ? 'The verified application deadline is approaching. Review the official requirements and submit before it closes.'
     : repeatCycle
     ? 'A new application cycle is now open. ApplyFirst detected the current opening on the official source.'
     : verifiedOpen
-      ? 'Applications are now open. ApplyFirst detected the current opening on the official source.'
+      ? details.description || buildDigestDescription(candidate) || 'ApplyFirst verified the opening on the official source.'
       : verifiedDeadline
         ? 'ApplyFirst detected a current application deadline on the official source. Confirm that submissions are still being accepted.'
         : copyState.stateKey === 'expected_cycle'
@@ -11699,7 +11738,10 @@ function buildStudentAlertCopy(candidate, recipient = {}) {
     timingLabel: copyState.timingLabel,
     timingValue: copyState.timingValue,
     trustLine: copyState.trustLine,
-    eligibilityNote: buildDeliveryEligibilityNote(candidate, recipient),
+    facts: details.facts,
+    location: details.location,
+    requirement: details.requirement,
+    eligibilityNote: verifiedOpen || verifiedDeadline ? buildDigestEligibilityNote(candidate, recipient, details) : '',
     repeatCycle,
     betaNote: deadlineReminder
       ? 'Deadline verified on the official source. Confirm final eligibility and submission requirements before applying.'

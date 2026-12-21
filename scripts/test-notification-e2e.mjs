@@ -76,6 +76,11 @@ function lab(t, isCapture = false) {
     },
     EMAIL: { async send(message) {
       assert.match(message.to, /@example\.invalid$/);
+      if (!isCapture) {
+        assert.match(message.html, /class="af-card"/);
+        assert.match(message.html, /prefers-color-scheme: dark/);
+        assert.match(message.html, /border-top:3px solid/);
+      }
       if (reject) throw Error('Simulated provider rejection');
       mail.push(message);
       return { messageId: 'local-' + mail.length };
@@ -417,7 +422,8 @@ test('manual dry run, scheduled monitoring and direct automatic fallback', async
   const result = await run(false);
   assert.equal(l.mail.length, 1, JSON.stringify(result));
   assert.match(l.mail[0].subject, /is now open/i);
-  assert.match(l.mail[0].text, /applications are now open/i);
+  assert.match(l.mail[0].text, /^Applications: Open$/m);
+  assert.match(l.mail[0].html, /is now open<\/h1>/);
   const { id } = l.one('select id from alert_candidates');
   const path = '/watch/candidates/' + id + '/send';
   assert.equal((await l.request(path, {}, false)).ok, false);

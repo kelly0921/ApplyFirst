@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { opportunities } from '../src/opportunities.js';
 import { readFileSync } from 'node:fs';
 import {
   DELIVERY_COPY_STATE_MATRIX,
@@ -1600,12 +1601,12 @@ const immediateMessage = buildAlertMessage(
   },
 );
 assert.equal(immediateMessage.subject, 'Example Discovery Program is now open');
-assert.match(immediateMessage.text, /Applications are now open\. ApplyFirst detected the current opening on the official source\./);
+assert.match(immediateMessage.text, /ApplyFirst verified the opening on the official source/);
 assert.match(immediateMessage.text, /Trust: Status verified on the official source/);
 assert.match(immediateMessage.text, /Deadline: Not confirmed yet/);
 assert.doesNotMatch(immediateMessage.text, /Timing: Not confirmed yet/);
 assert.match(immediateMessage.text, /Beta alert: Current status verified on the official source\./);
-assert.match(immediateMessage.text, /Confirm eligibility on the official program page\./);
+assert.doesNotMatch(immediateMessage.text, /Your class year matches/);
 assert.match(immediateMessage.text, /You asked ApplyFirst to watch this program\./);
 assert.match(immediateMessage.text, /Unsubscribe from ApplyFirst alerts:/);
 assert.doesNotMatch(immediateMessage.text, /Unsubscribe from these alerts/);
@@ -1725,18 +1726,12 @@ assert.doesNotMatch(digestMessage.text, /ApplyFirst did the monitoring/);
 assert.match(digestMessage.text, /1\. Open Now: Open Program/);
 assert.match(digestMessage.text, /2\. Prepare: Prepare Program/);
 assert.match(digestMessage.text, /3\. Discover: Discover Program/);
-assert.match(digestMessage.text, /Why it fits: Sophomore · Product management interests/);
-assert.doesNotMatch(digestMessage.text, /Why you're seeing it:/);
+for (const content of [digestMessage.text, digestMessage.html]) {
+  assert.doesNotMatch(content, /Why it fits:|Why you're seeing it:|Your class year matches|You're eligible|Applications are open now|apply if it fits/i);
+  assert.equal(content.match(/Check the full eligibility requirements/g)?.length, 1);
+  assert.doesNotMatch(content, /Eligibility:/);
+}
 assert.doesNotMatch(digestMessage.text, /product (?:interests|roles)/i);
-assert.match(digestMessage.text, /Eligibility: Your class year matches/);
-assert.doesNotMatch(digestMessage.text, /Eligibility:.*remaining requirements/);
-assert.equal(
-  digestMessage.text.match(/^Eligibility:/gm)?.length,
-  1,
-  'PREPARE and DISCOVER cards should omit routine eligibility rows',
-);
-assert.doesNotMatch(digestMessage.text, /You're eligible/i);
-assert.match(digestMessage.text, /Applications are open now\. Check the remaining requirements and apply if it fits\./);
 assert.doesNotMatch(digestMessage.text, /Applications:\s*Open/i);
 assert.doesNotMatch(digestMessage.text, /Trust:|Status verified on the official source/);
 assert.match(
@@ -1802,6 +1797,48 @@ const onboardingMessage = buildProactiveDigestMessage(
 assert.match(onboardingMessage.text, /Browse all matching programs: https:\/\/applyfirst\.example\.com/);
 assert.match(onboardingMessage.html, /Browse Full Library/);
 
+const fellowship = opportunities.find(program => program.id === 'claude-corps-2027');
+const verifiedListing = {
+  programId: fellowship.id, programName: fellowship.name, organization: fellowship.organization,
+  officialUrl: fellowship.applicationUrl, shortDescription: fellowship.description,
+  eligibilitySummary: fellowship.eligibilitySummary, classYears: fellowship.classYears,
+  status: 'open', confidence: 'high', verified: true, statusEvidenceType: 'source_check',
+  statusEvidenceAt: freshEvidenceAt, statusReviewDecision: 'Alert Candidate',
+};
+const sampleDigest = item => buildProactiveDigestMessage(emailEnv, emailRecipient,
+  { engagementToken: 'c'.repeat(64), entrySource: 'focus_onboarding_digest' }, [item]);
+const verifiedEmail = sampleDigest(verifiedListing);
+for (const content of [verifiedEmail.text, verifiedEmail.html]) {
+  assert.match(content, /\$85,000 \+ benefits · 12-month AI fellowship/);
+  assert.match(content, /US work authorization without sponsorship/);
+  assert.match(content, /Relocation may be required/);
+  assert.doesNotMatch(content, /Why it fits|Your class year matches|apply if it fits/);
+}
+const changedListing = sampleDigest({ ...verifiedListing, officialUrl: 'https://example.org/new',
+  eligibilitySummary: 'Applicants must live in the US.' });
+assert.doesNotMatch(changedListing.html, /85,000/);
+assert.match(changedListing.text, /Applicants must live in the US/);
+
+for (const message of [immediateMessage, onboardingMessage, actionRoundupMessage, digestMessage]) {
+  assert.match(message.html, /background:#f4f7f9/);
+  assert.match(message.html, /border:1px solid #d6e1e7/);
+  assert.match(message.html, /Unsubscribe from ApplyFirst alerts/);
+  assert.doesNotMatch(message.html, /<script|<svg|<img/i);
+  assert.match(message.html, /prefers-color-scheme: dark/);
+  assert.match(message.html, /border-top:3px solid #458497/);
+  assert.match(message.html, /border-top-color:#72c9d6/);
+  assert.match(message.html, /<th scope="row"/);
+  const hrefs = [...message.html.matchAll(/href="([^"]+)"/g)].map(m => m[1].replaceAll('&amp;', '&'));
+  assert.deepEqual(hrefs, message.text.match(/https?:\/\/\S+/g), 'Keep every link in plain-text order');
+}
+assert.deepEqual([...digestMessage.html.matchAll(/<h2[^>]*>([^<]+)<\/h2>/g)].map(m => m[1]),
+  ['Open Program', 'Prepare Program', 'Discover Program']);
+assert.equal(digestMessage.html.match(/class="af-card"/g).length, 3);
+assert.match(verifiedEmail.html, /1 program open now/);
+assert.doesNotMatch(digestMessage.html, /3 programs open now/);
+assert.match(digestMessage.html, /Prepare/);
+assert.match(digestMessage.html, /Discover/);
+
 const broadFocusMessage = buildProactiveDigestMessage(
   emailEnv,
   {
@@ -1850,7 +1887,7 @@ const mismatchEligibilityMessage = buildProactiveDigestMessage(
     matchReason: 'Maintainer-only copy test.',
   }],
 );
-assert.match(mismatchEligibilityMessage.text, /Eligibility: Confirm on the official program page/);
+assert.match(mismatchEligibilityMessage.text, /Eligibility: Listed class years: Freshman/);
 assert.doesNotMatch(mismatchEligibilityMessage.text, /Your class year matches|You're eligible/i);
 
 const migration = readFileSync(new URL('../cloudflare/d1/017_proactive_delivery.sql', import.meta.url), 'utf8');
