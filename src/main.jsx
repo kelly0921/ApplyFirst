@@ -17,6 +17,7 @@ import {
   readWorkspaceData,
   loadBetaWorkspace,
   watchReadiness,
+  canUseConfirmedLink,
   saveApplicationOutcome,
   saveBetaWorkspace,
   saveProgramEvidence,
@@ -1541,10 +1542,12 @@ function App({ linkSession = '', onExit, manual = false }) {
   }, [activeAccessCode, activeWatchEndpoint, canLoadWatches, watchRevision]);
 
   useEffect(() => {
-    if (!canLoadWatches) return;
+    // Returning from Turnstile or another tab must not disable the first click.
+    // Initial load, explicit retries and the post-save refresh still run above.
+    if (!canLoadWatches || onboardingProgress.welcomePending) return;
     window.addEventListener('focus', refreshWatches);
     return () => window.removeEventListener('focus', refreshWatches);
-  }, [canLoadWatches]);
+  }, [canLoadWatches, onboardingProgress.welcomePending]);
 
   useEffect(() => {
     if (cleanCaptureMode || !canSyncWorkspace || !['loaded', 'new', 'synced'].includes(workspaceSyncState)) {
@@ -6388,7 +6391,10 @@ function BetaAlertSystem({
     emailStatus.sendTiming === alertPrefs.sendTiming && !hasUnsavedWatchSetupChanges;
   const savedSetupHasIdentity = Boolean(betaAlertSetup?.firstName && betaAlertSetup?.lastName);
   const shouldCollectIdentity = !isSavedWatchSetupCurrent || savedSetupHasIdentity;
-  const needsTurnstile = Boolean(captureEndpoint && email.trim() && !turnstileToken);
+  const [requireChallenge, setRequireChallenge] = useState(false);
+  const confirmedLink = Boolean(welcome && !requireChallenge && effectiveContactMethod === 'email' &&
+    canUseConfirmedLink(accessCode, waitlistIntent, email));
+  const needsTurnstile = Boolean(!confirmedLink && captureEndpoint && email.trim() && !turnstileToken);
   const setupActionMessage = !watchEndpoint ? 'Email activation is unavailable in this preview.'
     : checkingEmail ? 'Checking your email settings…'
     : hasIncompleteSetup
@@ -6459,7 +6465,7 @@ function BetaAlertSystem({
       'I agree to receive ApplyFirst recommendations based on My Focus and alerts for programs I explicitly watch, including those outside my interests. I can unsubscribe at any time.';
 
     if (hasRemoteEndpoint) {
-      if (captureEndpoint && payload.email && !turnstileToken) {
+      if (needsTurnstile) {
         setSubmitState('verificationRequired');
         return;
       }
@@ -6467,9 +6473,12 @@ function BetaAlertSystem({
       setSubmitState('submitting');
       try {
         let watchSaved = false;
+        let captureHandled = false;
         if (watchEndpoint) {
           const activation = await postJson(watchEndpoint, {
             accessCode,
+            firstName: payload.firstName, lastName: payload.lastName,
+            ...(confirmedLink ? { confirmedLink } : { turnstileToken }),
             source: 'applyfirst-watch-request',
             email: payload.email,
             classYear: payload.classYear,
@@ -6495,9 +6504,10 @@ function BetaAlertSystem({
           });
           if (activation?.status !== 'active' || !activation.workspaceLinked) throw new Error('Email activation was not confirmed.');
           watchSaved = true;
+          captureHandled = activation.captureHandled === true;
         }
 
-        if (captureEndpoint && payload.email) {
+        if (!captureHandled && !confirmedLink && captureEndpoint && payload.email) {
           try {
             await postJson(captureEndpoint, {
               source: 'applyfirst-beta-email-alert',
@@ -6528,6 +6538,10 @@ function BetaAlertSystem({
       } catch (error) {
         setTurnstileResetKey((current) => current + 1);
         logClientIssue('watch_setup_save', error, { accessCode, view: 'focus' });
+        if (confirmedLink) {
+          setRequireChallenge(true);
+          onRetry?.();
+        }
         setSubmitState('submissionError');
         return;
       }
@@ -6547,7 +6561,7 @@ function BetaAlertSystem({
         failed={submitState === 'submissionError'} onActivate={saveSetup}
         message={needsTurnstile && !hasIncompleteSetup && hasName && hasContact ? '' : setupActionMessage}
         onRetry={!checkingEmail && !emailStatus ? onRetry : null}>
-        {captureEndpoint && hasEmail && (
+        {!confirmedLink && captureEndpoint && hasEmail && (
           <TurnstileVerification action="waitlist" onTokenChange={setTurnstileToken} resetKey={turnstileResetKey} />
         )}
       </WelcomeSetup>

@@ -33,6 +33,7 @@ const waitlistEmailHash = (email) => createHash('sha256')
   .update(`applyfirst-waitlist-email:${email.trim().toLowerCase()}`)
   .digest('hex');
 const env = {
+  CAPTURE_SERVICE: { fetch: async () => Response.json({ ok: true }) },
   WATCH_ADMIN_TOKEN: 'test-admin-token',
   DB: {
     prepare(query) {

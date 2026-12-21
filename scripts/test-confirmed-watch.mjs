@@ -126,6 +126,7 @@ db.exec("update beta_program_watches set eligibility_key=null");
 assert.equal((await plan()).eligibleRecipients, 0);
 assert.equal((await runProactiveDelivery(env, { dryRun: true, force: true, onboardingOnly: true })).eligibleRecipients, 0);
 assert.equal((await watch(true, key)).status, 200);
+env.CAPTURE_SERVICE = { fetch: async () => Response.json({ ok: true }) };
 const updateFocus = async watchedProgramIds => {
   const response = await worker.fetch(new Request('https://example.invalid/watch', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },

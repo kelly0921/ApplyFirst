@@ -81,6 +81,9 @@ function lab(t, isCapture = false) {
       return { messageId: 'local-' + mail.length };
     } },
     WATCH_ADMIN_TOKEN: 'simulation', PUBLIC_APP_URL: app, WATCH_WORKER_PUBLIC_URL: base,
+    CAPTURE_SERVICE: { fetch: async (_, options) => Response.json({
+      ok: JSON.parse(options.body).turnstileToken === 'verified',
+    }) },
     ALERT_FROM_EMAIL: 'alerts@example.invalid', SMS_ALERTS_ENABLED: 'false',
     PROACTIVE_DELIVERY_ENABLED: 'true', AUTO_SEND_WATCHED_OPEN_ALERTS: 'true',
     AUTO_ALERT_EXISTING_OPEN_ON_WATCH: 'false', AUTO_DISCOVERY_SEARCH_ENABLED: 'false',
@@ -115,6 +118,7 @@ function lab(t, isCapture = false) {
     return {
       email, accessCode,
       activate: (prefs = {}) => api('/watch', { accessCode, email, notificationConsentAt: iso(),
+        turnstileToken: 'verified',
         classYear: 'Freshman', roleTrack: 'Software Engineering', sendTiming: 'openOnly', ...prefs }),
       watch: (watching = true, programId = program) => api('/analytics/program-watches', {
         accessCode, programId, watching, eligibilityKey: confirmationKey(programId),
@@ -463,6 +467,7 @@ test('personal link exchange stays on one workspace, is single-use, and never ac
   for (const secret of [accessCode, session, token, email]) assert.ok(!stored.includes(secret));
   const initial = await (await load(session)).json();
   assert.equal(initial.prefill.email, email);
+  assert.equal(initial.prefill.confirmedLink, true);
   assert.equal(initial.exists, false);
   await w.api('/workspace', { accessCode: session, state: { savedIds: [program] } });
   const manual = await (await load(accessCode)).json();
@@ -500,8 +505,22 @@ test('personal link exchange stays on one workspace, is single-use, and never ac
   w.env.PROACTIVE_DELIVERY_ENABLED = 'false';
   await w.api('/analytics/program-watches', { accessCode: final.session, programId: program, watching: true });
   assert.equal((await w.api('/analytics/program-watches?code=' + accessCode)).watches[0].isWatching, true);
-  await w.api('/watch', { accessCode: final.session, email, notificationConsentAt: iso(),
-    classYear: 'Freshman', roleTrack: 'Design', sendTiming: 'openOnly' });
+  const activation = { accessCode: final.session, email, notificationConsentAt: iso(),
+    confirmedLink: true, firstName: 'Alex', lastName: 'Test', notificationConsentText: 'I agree to email alerts',
+    classYear: 'Freshman', roleTrack: 'Design', sendTiming: 'openOnly' };
+  const attempt = changes => w.request('/watch', { ...activation, ...changes }, false);
+  for (const changes of [{ accessCode }, { confirmedLink: false }, { email: 'wrong@example.invalid' }, { notificationConsentText: '' },
+    { notificationConsentAt: '' }, { accessCode: session }]) {
+    assert.equal((await attempt(changes)).status, 403);
+  }
+  c.run('update waitlist_requests set email_confirmed_at=null');
+  assert.equal((await attempt({})).status, 403);
+  c.run("update waitlist_requests set email_confirmed_at=datetime('now')");
+  assert.equal(w.one('select count(*) n from watch_requests').n, 0);
+  const attempts = await Promise.all([attempt({}), attempt({})]);
+  assert.equal(attempts.filter(response => response.status === 201).length, 1);
+  assert.equal(w.one('select count(*) n from watch_requests').n, 1);
+  assert.equal(c.one("select count(*) n from waitlist_requests where source='applyfirst-beta-email-alert'").n, 1);
   assert.equal(w.one('select workspace_id from watch_requests').workspace_id, manual.workspaceId);
   assert.equal(w.one('select count(*) n from beta_access_workspaces').n, 1);
   assert.equal(w.mail.length + c.mail.length, 0);
@@ -553,6 +572,24 @@ test('only a unique active invitation and matching confirmed signup can prefill 
   assert.equal((await w.request('/workspace/load', { accessCode, signupEmail: email }, false)).status, 403);
   assert.equal(w.one("select count(*) n from watch_requests where status='active'").n, 0);
   assert.equal(w.mail.length, 0);
+});
+
+test('manual activation must pass Capture verification before any subscription is saved', async t => {
+  const w = lab(t);
+  const c = lab(t, true);
+  w.env.PROACTIVE_DELIVERY_ENABLED = 'false';
+  w.env.CAPTURE_SERVICE = { fetch: (url, init) => capture.fetch(new Request(url, init), c.env, {}) };
+  const { accessCode, email } = w.person('manual');
+  const form = { accessCode, email, firstName: 'Test', lastName: 'Student',
+    notificationConsentText: 'Receive email alerts', notificationConsentAt: iso(),
+    classYear: 'Freshman', roleTrack: 'Design', sendTiming: 'openOnly' };
+  assert.equal((await w.request('/watch', form, false)).status, 403);
+  assert.equal(w.one('select count(*) n from watch_requests').n, 0);
+  assert.equal(c.one('select count(*) n from waitlist_requests').n, 0);
+  const result = await w.api('/watch', { ...form, turnstileToken: 'simulation' });
+  assert.equal(result.captureHandled, true);
+  assert.equal(w.one('select count(*) n from watch_requests').n, 1);
+  assert.equal(c.one("select count(*) n from waitlist_requests where source='applyfirst-beta-email-alert'").n, 1);
 });
 
 test('capture confirmation, owner notice, repeat confirmation and beta activation receipt', async t => {

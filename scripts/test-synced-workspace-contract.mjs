@@ -6,6 +6,7 @@ import {
   applySignupDefaults,
   needsFirstSetup,
   watchReadiness,
+  canUseConfirmedLink,
   saveApplicationOutcome,
   saveBetaWorkspace,
   saveProgramEvidence,
@@ -13,6 +14,11 @@ import {
 } from '../src/workspace-api.js';
 
 const originalFetch = globalThis.fetch;
+const linkedSignup = { email: 'test@example.invalid', confirmedLink: true };
+assert.equal(canUseConfirmedLink('AFS-TEST', linkedSignup, ' Test@example.invalid '), true);
+assert.equal(canUseConfirmedLink('AFS-TEST', linkedSignup, 'other@example.invalid'), false);
+assert.equal(canUseConfirmedLink('AFS-TEST', { email: linkedSignup.email }, linkedSignup.email), false);
+assert.equal(canUseConfirmedLink('AF-MANUAL', linkedSignup, linkedSignup.email), false);
 const workerBaseUrl = 'https://worker.example';
 const accessCode = 'AF-STUDENT-1234';
 const requests = [];

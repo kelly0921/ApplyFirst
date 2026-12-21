@@ -143,6 +143,10 @@ async function postSample({ label, endpoint, body, optional = false }) {
       body: JSON.stringify(body),
     });
 
+    if (label === 'watch') {
+      return { label, ok: response.status === 400, status: response.status,
+        message: 'Unauthenticated Watch samples must be rejected without creating a subscription.' };
+    }
     return {
       label,
       ok: response.ok,

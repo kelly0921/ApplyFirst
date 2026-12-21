@@ -38,6 +38,10 @@ PROACTIVE_EMAIL_CAP_7_DAYS = "3"
 [triggers]
 crons = ["*/30 * * * *"]
 
+[[services]]
+binding = "CAPTURE_SERVICE"
+service = "applyfirst-capture"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "applyfirst-watch"

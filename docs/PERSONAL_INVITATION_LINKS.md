@@ -18,4 +18,6 @@ The 201 response includes `url` and `expiresAt`. Issuance does not send messages
 
 ## Local verification
 
+The first email activation can use the redeemed session when the address matches the confirmed signup linked at issuance. Watch rechecks the active invitation, recipient, signup, consent and absence of earlier subscriptions. A single conditional insert protects against double submission. The public signup still requires Turnstile and email confirmation. Manual codes, edited email addresses and later changes use Turnstile through the Watch Worker's CAPTURE_SERVICE binding to applyfirst-capture before saving a subscription. Deploy the updated client before enforcing this binding so it forwards the token. Reload older tabs before changing settings.
+
 Run `npm run watch:notifications:test` for the in-memory exchange, replay, revocation, fallback, Watch and activation checks. The suite uses synthetic recipients and simulated email delivery.

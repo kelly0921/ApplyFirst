@@ -1,4 +1,5 @@
 import { appliedAiSearchAt, isAppliedAiLead } from './applied-ai-radar.js';
+import { saveWaitlistRequest } from './applyfirst-capture-worker.js';
 import {
   akunaForms, akunaSessions, allowsProgramEmail, confirmationKey, hasLiveForm,
   headstartId, intakeAcceptsAlerts, needsLiveForm, timingConfirmationKey,
@@ -776,6 +777,8 @@ async function getBetaWorkspace(env, code, signupEmail) {
   }
   const prefill = signupEmail && !state?.betaAlertSetup && !state?.waitlistIntent
     ? await verifiedSignup(env, invitation, signupEmail, row?.id) : null;
+  // This hint is for display only. Check the live session and signup again on POST.
+  if (prefill && session?.signupId) prefill.confirmedLink = true;
   if (!row) {
     return {
       ok: true,
@@ -3945,6 +3948,19 @@ async function handleProactiveDeliveryEngagement(env, url) {
   );
 }
 
+async function verifyFirstActivation(env, accessCode, email, workspaceId) {
+  if (!accessCode.startsWith('AFS-') || !env.CAPTURE_DB) return false;
+  const session = await linkSession(env, accessCode);
+  if (!session.signupId) return false;
+  const invitation = await requireActiveBetaInvitation(env, session.hash);
+  const signup = await env.CAPTURE_DB.prepare(
+    `select 1 from waitlist_requests where id=? and source='applyfirst-waitlist'
+      and email_confirmation_required=1 and datetime(email_confirmed_at) is not null
+      and lower(trim(email))=?`,
+  ).bind(session.signupId, email).first();
+  return Boolean(signup && await verifiedSignup(env, invitation, email, workspaceId));
+}
+
 async function saveWatchRequest(request, env, ctx) {
   const body = await readJson(request);
   const source = cleanString(body.source || 'applyfirst-watch-request', 80);
@@ -3966,12 +3982,38 @@ async function saveWatchRequest(request, env, ctx) {
   const accessCode = normalizeAccessCode(body.accessCode || body.code);
   let workspaceId = null;
 
-  if (source === 'applyfirst-watch-request' && !BETA_WORKSPACE_CODE_PATTERN.test(accessCode)) {
+  if (source !== 'applyfirst-watch-request' || !BETA_WORKSPACE_CODE_PATTERN.test(accessCode)) {
     throw httpError(400, 'A valid beta workspace code is required to activate student alerts.');
   }
 
   if (BETA_WORKSPACE_CODE_PATTERN.test(accessCode)) {
     workspaceId = await ensureBetaWorkspaceForAlertSetup(env, accessCode);
+  }
+  const confirmedLink = body.confirmedLink === true;
+  const receipt = {
+    source: 'applyfirst-beta-email-alert', firstName: body.firstName, lastName: body.lastName,
+    email, classYear: body.classYear, interest: body.roleTrack,
+    preferenceSummary: body.preferenceSummary, notificationMode: 'Beta Email Alerts',
+    emailConsentAt: now, emailConsentText: body.notificationConsentText, savedAt: now,
+  };
+  if (confirmedLink && (source !== 'applyfirst-watch-request' || !workspaceId || !email ||
+      phone || preferredContactMethod !== 'email' || !cleanString(body.firstName, 80) ||
+      !cleanString(body.lastName, 80) || !cleanString(body.notificationConsentText, 260) ||
+      !body.notificationConsentAt || !Number.isFinite(Date.parse(body.notificationConsentAt)) ||
+      !await verifyFirstActivation(env, accessCode, email, workspaceId))) {
+    throw httpError(403, 'Recheck your invitation and email before activating.');
+  }
+  if (!confirmedLink) {
+    // Capture verifies action, hostname and the single-use token before saving.
+    // Never trust a client claim that the challenge was already completed.
+    if (!env.CAPTURE_SERVICE) throw httpError(503, 'Email verification is unavailable.');
+    const result = await env.CAPTURE_SERVICE.fetch('https://capture.internal/waitlist', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...receipt, turnstileToken: body.turnstileToken }),
+    });
+    if (!result.ok || (await result.json()).ok !== true) {
+      throw httpError(403, 'Complete the security check and try again.');
+    }
   }
   const watchedPrograms = normalizeWatchedPrograms(body.watchedPrograms);
   // Only the Watch endpoint changes workspace watches. Ignore stale Focus form snapshots.
@@ -3981,7 +4023,7 @@ async function saveWatchRequest(request, env, ctx) {
       ).bind(workspaceId).all()).results.map(row => row.program_id)
     : uniqueStrings([...arrayify(body.watchedProgramIds), ...watchedPrograms.map(program => program.id)]).slice(0, 50);
 
-  await env.DB.prepare(
+  const activationWrite = await env.DB.prepare(
     `insert into watch_requests (
       id,
       workspace_id,
@@ -4005,7 +4047,8 @@ async function saveWatchRequest(request, env, ctx) {
       unsubscribe_token,
       status,
       raw_payload_json
-    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    where ? = 0 or not exists (select 1 from watch_requests where workspace_id = ?)`,
   )
     .bind(
       id,
@@ -4042,8 +4085,19 @@ async function saveWatchRequest(request, env, ctx) {
         alertScope: 'focus_and_explicit_watches',
         notificationConsentAt: cleanString(body.notificationConsentAt || now, 80),
       }),
+      confirmedLink ? 1 : 0, workspaceId,
     )
     .run();
+
+  if (confirmedLink && !activationWrite.meta.changes) throw httpError(409, 'Refresh your email settings.');
+  if (confirmedLink) {
+    // Keep the same opt-in receipt without another public form submission.
+    try {
+      await saveWaitlistRequest({ DB: env.CAPTURE_DB }, receipt);
+    } catch {
+      console.warn('[ApplyFirst] Confirmed activation receipt unavailable');
+    }
+  }
 
   const programRows = watchedProgramIds.map((programId) => {
     const program = watchedPrograms.find((item) => item.id === programId) || { id: programId };
@@ -4116,6 +4170,7 @@ async function saveWatchRequest(request, env, ctx) {
     id,
     status: 'active',
     workspaceLinked: Boolean(workspaceId),
+    captureHandled: true,
     programCount: programRows.length,
     message: 'Focus settings saved. Your Watch list is unchanged.',
   };

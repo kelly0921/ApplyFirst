@@ -214,7 +214,7 @@ function forbiddenVerificationError() {
   return error;
 }
 
-async function saveWaitlistRequest(env, payload, confirmation = null) {
+export async function saveWaitlistRequest(env, payload, confirmation = null) {
   assertDatabase(env);
 
   const source = cleanString(payload.source, 80) || 'applyfirst-waitlist';

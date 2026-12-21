@@ -18,6 +18,11 @@ export function needsFirstSetup(payload) {
   return progress?.welcomePending === true && !progress.dismissed && !progress.alerted && !betaAlertSetup;
 }
 
+export function canUseConfirmedLink(accessCode, signup, email) {
+  return accessCode.startsWith('AFS-') && signup?.confirmedLink === true &&
+    Boolean(signup.email) && signup.email === email.trim().toLowerCase();
+}
+
 export async function loadBetaWorkspace(workerBaseUrl, accessCode, signupEmail = '') {
   const payload = await postJson(`${workerBaseUrl}/workspace/load`, { accessCode, signupEmail });
   if (payload?.ok !== true || (payload.exists !== true &&
