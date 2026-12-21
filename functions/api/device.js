@@ -31,9 +31,10 @@ export async function onRequestPost({ request }) {
     .find(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
   const hasDevice = /^[a-f0-9]{64}$/.test(device);
   const call = (endpoint, payload) => fetch(worker + endpoint, {
-    method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  });
+  }).then(response => response.status >= 300 && response.status < 400
+    ? reply({ ok: false }, 502) : response).catch(() => reply({ ok: false }, 503));
   const { action, accessCode, token } = body;
   if (action === 'restore' && !hasDevice) return reply({ ok: false }, 403, '');
   const signingIn = action !== 'logout' && action !== 'restore';

@@ -745,6 +745,7 @@ test('Pages device cookie stays HttpOnly, rejects other origins and clears on lo
   const { w, user, load } = recoveryLab(t);
   t.mock.method(globalThis, 'fetch', (url, init) => {
     assert.equal(new URL(url).origin, 'https://applyfirst-watch.kellychenmeiyi.workers.dev');
+    assert.equal(init.redirect, 'manual');
     return worker.fetch(new Request(url, init), w.env, {});
   });
   const call = (body, cookie = '', origin = app) => deviceBridge({ request: new Request(app + '/api/device', {
