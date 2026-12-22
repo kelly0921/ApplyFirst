@@ -1,9 +1,28 @@
 import assert from 'node:assert/strict';
-import { fetchJson, postJson } from '../src/http.js';
+import { fetchJson, postJson, postProductEvent } from '../src/http.js';
 
 const originalFetch = globalThis.fetch;
 
 try {
+  const sent = [];
+  globalThis.fetch = async (_, options) => {
+    sent.push(options.body);
+    if (sent.length === 1) throw new TypeError('lost response');
+    return Response.json({ ok: true });
+  };
+  const click = { eventId: 'same-id', eventName: 'official_source_clicked', occurredAt: new Date().toISOString() };
+  assert.equal((await postProductEvent('/analytics/events', click)).ok, true);
+  assert.deepEqual(sent, [JSON.stringify(click), JSON.stringify(click)]);
+  let failures = 0;
+  globalThis.fetch = async () => {
+    failures++;
+    return Response.json({}, { status: 403 });
+  };
+  let reported;
+  await postProductEvent('/analytics/events', click, error => { reported = error.status; });
+  assert.equal(reported, 403);
+  assert.equal(failures, 1);
+
   const attempt = {
     id: 'attempt-1',
     programId: 'example-program',

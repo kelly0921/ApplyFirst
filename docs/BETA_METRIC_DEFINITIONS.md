@@ -20,10 +20,23 @@ These dimensions are measured independently. A student may apply more than once,
 
 - `Interested`: unique normalized emails submitted through the production `applyfirst-waitlist` form. Alert setup submissions, smoke tests, and duplicate submissions are excluded.
 - `Invited From Waitlist`: interested emails matching a `sent` or `active` private invite record.
-- `Opened Access`: invited waitlist students whose invite code created a workspace.
+- `Joined From Waitlist` counts eligible addresses that have an invited workspace.
 - `Still Waiting`: interested students without a matching `sent` or `active` invitation.
 - RSA invitations remain in total invitation counts. They count as waitlist conversions only when the same email also submitted the ApplyFirst waitlist.
 - Matching uses one-way namespaced SHA-256 hashes. Raw recipient emails remain in the capture database and private invite registry, not the analytics database.
+
+Intake totals and segments share a single population. Normalize and group addresses before counting. An eligible submission takes priority over later pending records. Use the latest eligible record for class year and interest and count all eligible submissions separately. Exclude internal-only addresses identified by invitation or workspace segment. The two segment breakdowns each describe the same set of addresses.
+
+## Email & Watch Status
+
+Count each student workspace once across devices. Student measures exclude workspaces classified as `other`. Participant Activity includes these workspaces for segment management and identifies them as internal. Both the summary and the visible participant page refresh every minute while Beta Metrics is open.
+
+- **Joined** counts existing student workspaces across all cohorts. Campaign joins use the narrower attribution rule below.
+- **Email active** requires a linked active request with a nonblank email, a consent timestamp, email or both channels selected, and no unsubscribe timestamp. Multiple qualifying requests count once per workspace. This matches the email status shown in the student workspace. Program eligibility and source readiness still determine individual sends.
+- **Watching programs** counts distinct student workspaces with at least one current Watch. Each active workspace and program pair counts once toward Watch volume.
+- **Watching without email** divides watchers lacking an active email subscription by all current watchers. Show the number of affected Watches alongside it. A Watch alone cannot grant consent.
+- **Participant Activity** reads current bookmarks, Watches and email status from persisted state. A Focus save event is historical evidence only. Missing client events cannot establish that a student declined setup.
+- **Excluded Email Records** distinguishes internal profiles from individual qualifying requests with no matching workspace. Neither contributes to student adoption.
 
 ## Invitation Outreach
 
@@ -54,11 +67,39 @@ Active email alerts count joined workspaces with a current email subscription an
 - Denominator: none.
 - Exclusions: prototype codes without a hash-backed workspace.
 
-### Eligible Activation
+### Executive overview and activation funnel
+
+The invitation cohort contains sent and active invitation records across all campaigns. It excludes internal invitations and internal workspaces. An invitation counts once regardless of reminders. Joined means the invitation has a workspace. Separate addresses can represent the same person.
+
+Email activation counts joined workspaces with a retained active, inactive or unsubscribed email subscription record containing an email address and recorded consent. Current email additionally requires active status and no unsubscribe timestamp. Activation can therefore remain visible after an unsubscribe. Missing historical records limit coverage. Neither measure establishes inbox delivery.
+
+Watching counts current watchers. Reported applying counts workspaces with at least one application attempt, regardless of outcome. Both use the joined invitation cohort and can overlap. Waiting for access uses the confirmed waitlist. The setup counts can overlap and should never be summed.
+
+The activity graph uses all noninternal student workspaces with recorded product events. Each workspace counts once per UTC day, including the current partial day. A zero indicates no events recorded. The 7, 14 and 30 day controls affect only the graph. Freshness timestamps show local browser time with the zone indicated.
+
+### Retention, notification effectiveness and outcomes
+
+The retention chart counts workspaces with a recorded session start from 24 hours to just before day 8, and separately from day 8 to just before day 31. Each window includes only workspaces old enough to have completed it. Both start at workspace creation and use elapsed time. The first-day filter restricts both numerator and denominator to students with a session start during their first 24 hours. Missing session history can depress these rates. The windows differ in length and population.
+
+Notification effectiveness covers proactive email batches marked sent in the last 30 days. The ring shows the fraction of distinct recipient workspaces with an official source click linked to those sends. This includes direct source links and in-app source clicks with verified batch attribution. A click must be recorded between send time and the report cutoff. Positive feedback counts distinct recipients who selected Useful or Yes. Each format counts a recipient once, and All deduplicates across formats. A send does not establish inbox delivery. Automated link checks can generate clicks.
+
+Student outcome bars compare distinct student counts against the largest count in the panel, with separate rows for explicit relevance feedback, relevant matches, previously unknown relevant matches and reported applications. Relevance uses evidence updated in the last 30 days. Applications use the reported application date. Rows overlap. An empty denominator displays a dash.
+
+### Student Journey event coverage
+
+Student Journey counts distinct student workspaces per action over 30 days. A student can browse without alerts and enable email later. These counts overlap and do not establish a sequence.
+
+* The Watch Worker records one session per workspace and browser session ID on creation or authenticated load. Reloads reuse the ID. If tracking fails on a read, access remains available.
+* The browser reports first login setup views. The server accepts one view per workspace and session. Choosing Browse without alerts is recorded with the saved onboarding choice. Closing the tab is not evidence of a choice.
+* A successful subscription save records Focus. Email activation requires a transition from no qualifying subscription to active email. A previous inactive or unsubscribed email profile with consent marks a reactivation. Otherwise the event is labeled first observed. Both count toward unique workspaces with an activation. Editing active preferences does not produce another activation.
+* Saves, removals, check-in changes, Watch changes, application attempts and application outcome changes are recorded in the same database transaction as the action. A stale workspace write cannot contribute a Save. An additional application has its own request ID so retrying that request preserves the original attempt.
+* Browser reports for views, searches, official source clicks and successful contributions retry once on network errors, timeouts or server failures using the same event ID. Final failures use the throttled client error reporter. These observations can still be lost when students close the tab or lose connectivity.
+* Coverage starts with rollout. Older missing events remain unknown. Administrative imports and repairs do not generate student actions. Current email status always comes from subscription records.
+
+### Relevance Responses
 
 - Type: student-reported program decision.
-- Numerator: distinct students who explicitly recorded any supported relevance judgment: `this_cycle`, `future_cycle`, `not_a_fit`, `not_eligible`, or `eligibility_unclear`.
-- Denominator: distinct students who answered the relevance question during the window.
+- Count distinct workspaces with explicit relevance feedback on evidence records updated in the window. The dashboard shows a count because prompt exposure is unknown.
 - Exclusions: inferred relevance from an application attempt and missing responses.
 - Interpretation: one useful decision is enough. Saving multiple programs is not required.
 - The first qualifying decision timestamp is preserved so later check-in edits do not rewrite time-to-decision.
@@ -148,11 +189,11 @@ Active email alerts count joined workspaces with a current email subscription an
 - A student with no relevant program change is not a retention failure.
 - Both legacy opening alerts and proactive immediate/digest deliveries are included. A return may be a product event, alert feedback, official-source click, or recorded application attempt after delivery.
 
-### Setup Completion
+### Save, Focus & Alert Events
 
 - Type: diagnostic.
 - Numerator: distinct workspaces recording `program_saved`, `focus_saved`, and `alerts_enabled` during 30 days.
-- It is not product activation.
+- Saving is optional. This diagnostic describes observed actions only. Use the current subscription for notification status.
 
 ### Ordinary Return
 
@@ -211,7 +252,7 @@ Active email alerts count joined workspaces with a current email subscription an
 Report:
 
 - enabled programs monitored;
-- active alert profiles, counted as distinct active My Focus email setups;
+- internal email profiles and unlinked email requests excluded from student totals;
 - explicit program watches, reported separately as student-program pairs, students, and programs;
 - automatic versus manual-review alert candidates;
 - failed source checks requiring intervention;
@@ -222,7 +263,9 @@ Report:
 Operational time is a lightweight manual estimate, not precise timekeeping. The dashboard shows the seven-day total for current burden and retains a 30-day breakdown.
 If no time entry exists for the period, the dashboard reports `N/A`, not `0h`.
 
-Proactive-delivery evaluation counts are run-level diagnostics and may count the same recipient in multiple scheduled runs. Distinct recipients reached and actual delivery attempts are reported separately so evaluation volume is never presented as unique students.
+Proactive delivery evaluations are system-wide run diagnostics. They may repeat recipients. Student send attempts include batches marked sent or failed. Pending and skipped batches are excluded. The format split counts sent messages. A sent status cannot establish inbox placement. Unsubscribes count distinct workspaces with an unsubscribe in the window, including those that later reactivated.
+
+Use the combined feedback rows (`deliveryFormat=all`) and combined follow-up actions (`entrySource=email`) for totals. These rows count distinct workspaces across formats and entry sources. Never add these rows to their component breakdowns. Reliability feedback combines legacy and proactive student deliveries.
 
 ## Product Diagnostics
 

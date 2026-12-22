@@ -1,0 +1,44 @@
+.be-grid {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 14px;
+  scroll-margin-top: 20px;
+}
+.be-grid .bo-panel { display: flex; flex-direction: column; }
+.be-grid .bo-panel > p { margin-top: 1px; }
+.be-grid .bo-panel > small { margin-top: 12px; font-size: .76rem; }
+.be-grid .bo-head { font-size: .84rem; }
+.be-grid .bo-head strong { color: #4a53b5; font-size: 1.05rem; }
+.be-bars { display: grid; flex: 1; align-content: space-evenly; gap: 16px; padding: 18px 0 8px; }
+.be-track { height: 9px; margin: 6px 0 3px; border-radius: 6px; background: #edf2f7; }
+.be-track div { height: 100%; background: #5963c7; border-radius: inherit; transform-origin: left; }
+.be-filter { display: flex; align-items: center; gap: 8px; margin-top: 12px; cursor: pointer; font-size: .83rem; font-weight: 600; }
+.be-filter input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: #575bc9; }
+.be-outcomes .be-track div { background: #2487aa; }
+.be-outcomes .bo-head strong { color: #156d8d; }
+.be-notifications .bo-period { margin: 17px 0 0; }
+.be-notifications .bo-period button { flex: 1; padding: 8px 3px; }
+.be-result { display: flex; align-items: center; gap: 14px; margin: 18px 0; font-size: .87rem; }
+.be-ring { position: relative; flex: 0 0 36%; max-width: 112px; }
+.be-ring svg { width: 100%; display: block; }
+.be-ring strong { position: absolute; inset: 0; display: grid; place-content: center; font-size: 1.1rem; color: #056c70; }
+.be-stat { border-top: 1px solid #e1e9f1; padding: 10px 0; display: flex; justify-content: space-between; gap: 10px; font-size: .8rem; }
+.be-stat b { font-size: .95rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .be-track div { animation: bo-grow .6s ease-out both; transition: width .3s; }
+  .be-ring circle:last-child { animation: be-sweep .7s ease-out; transition: stroke-dashoffset .4s ease; }
+}
+@keyframes be-sweep { from { stroke-dashoffset: 100; } }
+@media (max-width: 1080px) {
+  .be-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .be-outcomes { grid-column: 1/-1; }
+  .be-outcomes .be-bars { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px 30px; }
+}
+@media (max-width: 790px) {
+  .be-grid, .be-outcomes .be-bars { grid-template-columns: minmax(0,1fr); }
+  .be-filter { min-height: 36px; }
+}
+@media (max-width: 360px) {
+  .be-ring strong { font-size: .9rem; }
+  .be-grid .bo-head b { font-size: .79rem; }
+}

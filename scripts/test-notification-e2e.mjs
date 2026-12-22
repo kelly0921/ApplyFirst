@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../workers/applyfirst-watch-worker.js';
+import { engagementMetrics } from '../workers/beta-metrics.js';
 import { buildAccessEmail } from '../workers/access-emails.js';
 import capture from '../workers/applyfirst-capture-worker.js';
 import { onRequestPost as deviceBridge } from '../functions/api/device.js';
@@ -198,6 +199,100 @@ async function verifyMail(l, message, entry) {
   return unsubscribe;
 }
 
+test('activation and Watch count transitions, including reactivation, without browser receipts', async t => {
+  const w = lab(t);
+  w.publish();
+  const user = w.person('tracked');
+  const count = name => w.one('select count(*) as n from beta_product_events where event_name=?', name).n;
+  await user.activate();
+  await user.activate({ roleTrack: 'Design' });
+  assert.equal(count('alerts_enabled'), 1);
+  assert.equal(count('focus_saved'), 2);
+  for (const eventName of ['alerts_enabled', 'focus_saved', 'program_saved', 'watch_started', 'session_started']) {
+    assert.equal((await w.api('/analytics/events', { accessCode: user.accessCode, eventName })).ignored, true);
+  }
+  const unsubscribe = await verifyMail(w, w.mail[0], 'focus_onboarding_digest');
+  await w.request(unsubscribe, {});
+  assert.equal((await user.status()).emailStatus.active, false);
+  await user.activate();
+  assert.equal(count('alerts_enabled'), 2);
+  for (const status of ['first_observed', 'reactivated']) {
+    assert.equal(w.one(`select count(*) n from beta_product_events where event_name='alerts_enabled'
+      and json_extract(context_json,'$.status')=?`, status).n, 1);
+  }
+  for (const flag of [false, true, true, false, false]) await user.watch(flag);
+  assert.equal(count('watch_started'), 1);
+  assert.equal(count('watch_stopped'), 1);
+});
+
+test('workspace sessions, saves and check-ins follow committed revisions across devices', async t => {
+  const w = lab(t);
+  const { accessCode } = w.person('devices');
+  w.run("delete from beta_access_workspaces where id='devices'");
+  const auth = { accessCode, sessionId: 'browser-1' };
+  const write = (revision, savedIds) => ({ ...auth, revision, state: {
+    savedIds, betaOutcome: { outcome: 'found_relevant_program' },
+    onboardingProgress: { browseWithoutAlerts: true, dismissed: true },
+  } });
+  await w.api('/workspace', write(0, [program, program, second]));
+  await w.api('/workspace/load', auth);
+  await w.api('/workspace/load', { ...auth, sessionId: 'browser-2' });
+  await w.api('/workspace', write(1, [second, program]));
+  assert.equal((await w.request('/workspace', write(1, []))).status, 409);
+  await w.api('/workspace', write(2, [second]));
+  const count = name => w.one('select count(*) as n from beta_product_events where event_name=?', name).n;
+  assert.equal(count('session_started'), 2);
+  assert.equal(count('program_saved'), 2);
+  assert.equal(count('program_unsaved'), 1);
+  assert.equal(count('outcome_reported'), 1);
+  assert.equal(count('browse_without_alerts'), 1);
+  assert.equal(count('alerts_enabled'), 0);
+  for (const eventId of ['view-one', 'view-two']) {
+    await w.api('/analytics/events', { ...auth, eventName: 'setup_viewed', eventId });
+  }
+  assert.equal(count('setup_viewed'), 1);
+  const summary = await w.api('/analytics/summary');
+  for (const name of ['setup_viewed', 'browse_without_alerts', 'session_started']) {
+    assert.equal(summary.funnel.find(row => row.eventName === name).participants, 1);
+  }
+  const click = { ...auth, eventName: 'official_source_clicked', eventId: 'same-click', programId: program };
+  await w.api('/analytics/events', click);
+  await w.api('/analytics/events', click);
+  await w.api('/analytics/events', { ...click, accessCode: w.person('another').accessCode });
+  assert.equal(count('official_source_clicked'), 2);
+});
+
+test('application retries preserve deliberate additional attempts and count actual outcome changes', async t => {
+  const w = lab(t);
+  const { accessCode } = w.person('applicant');
+  const path = '/analytics/application-attempts';
+  const body = { accessCode, programId: program, cycleLabel: '2027' };
+  const first = await w.api(path, body);
+  assert.equal((await w.api(path, body)).attempt.id, first.attempt.id);
+  const extra = { ...body, requestId: 'additional-1', allowDuplicate: true };
+  const secondAttempt = await w.api(path, extra);
+  assert.equal((await w.api(path, extra)).attempt.id, secondAttempt.attempt.id);
+  for (const outcome of ['accepted', 'accepted']) {
+    await w.api(path + '/' + first.attempt.id + '/outcome', { accessCode, outcome });
+  }
+  assert.equal(w.one("select count(*) n from beta_product_events where event_name='application_recorded'").n, 2);
+  assert.equal(w.one("select count(*) n from beta_product_events where event_name='application_outcome_updated' and program_id=? and outcome='accepted'", program).n, 1);
+});
+
+test('a failed activation batch leaves neither partial events nor a live subscription', async t => {
+  const w = lab(t);
+  const user = w.person('rollback');
+  w.run(`create trigger fail_event before insert on beta_product_events
+    when new.event_name='alerts_enabled' begin select raise(abort,'simulated'); end`);
+  await assert.rejects(user.activate());
+  assert.equal(w.one('select count(*) n from beta_product_events').n, 0);
+  assert.equal(w.one('select count(*) n from watch_requests').n, 0);
+  assert.equal(w.mail.length, 0);
+  w.run('drop trigger fail_event');
+  await user.activate();
+  assert.equal(w.one("select count(*) n from beta_product_events where event_name='alerts_enabled'").n, 1);
+});
+
 test('Focus onboarding, repeated setup, feedback, source links and one-click unsubscribe', async t => {
   const l = lab(t);
   l.publish();
@@ -246,6 +341,223 @@ for (const [entry, status, options, watching, timing] of [
     assert.equal(l.mail.length, 1);
   });
 }
+
+test('program rankings include activity and feedback outside the initial page', async t => {
+  const w = lab(t);
+  w.person('student');
+  for (let i=0; i<14; i++) {
+    const programId = 'ranking-' + i;
+    w.run(`insert into beta_program_evidence(id,workspace_id,program_id,relevance,relevance_source)
+      values(?,'student',?,'this_cycle','explicit')`, programId, programId);
+    for (const action of ['program_viewed', 'program_viewed', 'official_source_clicked']) {
+      w.run(`insert into beta_product_events(id,workspace_id,program_id,event_name)
+        values(lower(hex(randomblob(16))),'student',?,?)`, programId, action);
+    }
+  }
+  const { topPrograms, studentValue } = await w.api('/analytics/summary');
+  assert.equal(topPrograms.length, 14);
+  assert.ok(topPrograms.every(row => row.uniqueViewers === 1 && row.sourceClicks === 1));
+  assert.equal(studentValue.programEvidence.length, 14);
+  assert.ok(studentValue.programEvidence.every(row => row.relevantStudents === 1));
+});
+
+test('retention uses complete elapsed windows and keeps first-day coverage separate', async t => {
+  const w = lab(t);
+  const now = Date.parse('2026-11-01T05:30:00Z');
+  const at = days => new Date(now + days * 86400000).toISOString();
+  const read = () => engagementMetrics(w.env.DB, now);
+  const empty = await read();
+  assert.deepEqual(empty.retention.map(r => r.eligible), [0,0]);
+  assert.ok(empty.notifications.every(r => r.recipients === 0 && r.clicked === 0));
+  for (const [id, age, visits] of [
+    ['baseline',31,[0,1,2,8]], ['missed',31,[8,30]], ['late',31,[31]],
+    ['younger',8,[0,7]], ['recent',7.99,[1]], ['internal',40,[0,1,8]],
+  ]) {
+    w.person(id);
+    w.run('update beta_access_workspaces set created_at=? where id=?',at(-age),id);
+    for (const day of visits) {
+      w.run("insert into beta_product_events(id,workspace_id,event_name,occurred_at) values(?,?,'session_started',?)",
+        id+day,id,at(day-age));
+    }
+  }
+  w.run("update beta_access_workspaces set tester_segment='other' where id='internal'");
+  assert.deepEqual((await read()).retention.map(row => ({ ...row })), [
+    { firstDay: 1, eligible: 4, returned: 2, initial: 2, initialReturned: 2 },
+    { firstDay: 8, eligible: 3, returned: 2, initial: 1, initialReturned: 1 },
+  ]);
+});
+
+test('email effectiveness deduplicates clicks and recipients across formats and respects the send window', async t => {
+  const w = lab(t);
+  for (const id of ['reader','another','internal']) {
+    w.person(id);
+    w.run('insert into watch_requests(id,workspace_id,email) values(?,?,?)',id,id,id+'@example.invalid');
+  }
+  w.run("update beta_access_workspaces set tester_segment='other' where id='internal'");
+  for (const [id,user,format,status,age] of [
+    ['a','reader','immediate','sent',2], ['b','reader','digest','sent',1],
+    ['c','another','digest','sent',1], ['d','internal','digest','sent',1],
+    ['e','another','digest','failed',1], ['f','another','digest','sent',31],
+  ]) {
+    w.run(`insert into proactive_delivery_batches(id,watch_request_id,workspace_id,delivery_class,
+      delivery_format,entry_source,status,dedupe_key,engagement_token_hash,sent_at)
+      values(?,?,?,'focus',?,'personalized_discovery_digest',?,?,?,?)`,id,user,user,format,status,id,id,iso(-age));
+  }
+  for (const [i, batch] of ['a','a','d','e','f'].entries()) {
+    w.run("insert into proactive_delivery_engagement_events(id,batch_id,action,created_at) values(?,?,'source_clicked',?)",String(i),batch,iso(-0.5));
+  }
+  w.run("insert into proactive_delivery_engagement_events(id,batch_id,action,created_at) values('good','b','useful',?)",iso(-0.5));
+  for (const [id,user,age] of [['valid','reader',0],['wrong','another',0],['early','another',3]]) {
+    w.run(`insert into beta_product_events(id,workspace_id,event_name,occurred_at,context_json)
+      values(?,?,'official_source_clicked',?,?)`,id,user,iso(-age),JSON.stringify({ deliveryBatchId: id==='early'?'c':'b' }));
+  }
+  const { engagement } = await w.api('/analytics/summary');
+  const find = kind => engagement.notifications.find(row => row.kind === kind);
+  assert.deepEqual(find('all'), { kind:'all', messages:3, recipients:2, clicked:1, useful:1 });
+  assert.deepEqual(find('digest'), { kind:'digest', messages:2, recipients:2, clicked:1, useful:1 });
+  assert.deepEqual(find('immediate'), { kind:'immediate', messages:1, recipients:1, clicked:1, useful:0 });
+});
+
+test('executive funnel keeps the invitation cohort and counts each workspace once per UTC day', async t => {
+  const w = lab(t);
+  const c = lab(t, true);
+  w.env.CAPTURE_DB = c.env.DB;
+  const { overview: empty } = await w.api('/analytics/summary');
+  assert.equal(empty.invited, 0);
+  assert.equal(empty.daily.length, 30);
+  assert.ok(empty.daily.every(row => row.students === 0));
+  const user = w.person('member');
+  const secondUser = w.person('another');
+  w.person('pending');
+  w.run("delete from beta_access_workspaces where id='pending'");
+  w.person('internal');
+  w.run("update beta_access_workspaces set tester_segment='other' where id='internal'");
+  w.person('paused');
+  w.run("update beta_invitations set status='paused' where code_label='paused'");
+  await user.activate();
+  await user.activate();
+  await user.watch();
+  await user.watch(true, second);
+  await secondUser.watch();
+  for (const programId of [program, second]) {
+    await w.api('/analytics/application-attempts', { accessCode: user.accessCode, programId });
+  }
+  const yesterday = iso(-1).slice(0,10);
+  for (const key of ['first','again','staff']) {
+    w.run("insert into beta_product_events(id,workspace_id,event_name,occurred_at) values(?,?,'program_viewed',?)",
+      key, key === 'staff' ? 'internal' : 'member', yesterday + 'T23:59:59Z');
+  }
+  c.run('insert into waitlist_requests(email,created_at) values(?,?)', user.email, yesterday + ' 23:59:59');
+  const { overview, metricFreshness } = await w.api('/analytics/summary');
+  const { daily, ...counts } = overview;
+  assert.deepEqual(counts, { invited: 3, joined: 2, activated: 1, active: 1, applied: 1, watching: 2, withoutEmail: 1 });
+  assert.deepEqual(daily.at(-2), { day: yesterday, students: 1 });
+  assert.equal(daily.at(-1).students, 2);
+  assert.equal(metricFreshness.latestWaitlistSignupAt, yesterday + 'T23:59:59.000Z');
+  w.run("update watch_requests set status='unsubscribed',unsubscribed_at=? where workspace_id='member'", iso());
+  const after = (await w.api('/analytics/summary')).overview;
+  assert.equal(after.activated, 1);
+  assert.equal(after.active, 0);
+  assert.equal(after.withoutEmail, 2);
+});
+
+test('student status follows current consent even when setup events are missing or stale', async t => {
+  const w = lab(t);
+  const student = w.person('learner');
+  w.person('internal');
+  w.run("update beta_access_workspaces set tester_segment='other' where id='internal'");
+  const add = (id, workspace, consent = iso(), channel = 'email') => w.run(
+    `insert into watch_requests(id, workspace_id, email, notification_consent_at, preferred_contact_method)
+     values(?, ?, ?, ?, ?)`, id, workspace, id + '@example.invalid', consent, channel);
+  add('staff', 'internal');
+  add('unlinked', null);
+  add('no-consent', 'learner', null);
+  add('phone', 'learner', iso(), 'text');
+  w.run("insert into beta_program_watches(id,workspace_id,program_id) values('a','internal','x'),('b','learner','y'),('c','learner','z')");
+  const verify = async active => {
+    const summary = await w.api('/analytics/summary');
+    const participants = await w.api('/analytics/participants');
+    const row = participants.participants.find(p => p.workspaceId === 'learner');
+    assert.equal(row.alertsEnabled, active);
+    assert.equal(row.currentWatches, 2);
+    assert.equal((await student.status()).emailStatus.active, active);
+    assert.equal(summary.workspaces.total, 1);
+    assert.equal(summary.invitations.opened, 1);
+    const ops = summary.operations;
+    assert.equal(ops.internalEmailProfiles, 1);
+    assert.equal(ops.unlinkedEmailRequests, 1);
+    assert.equal(ops.activeAlertProfiles, Number(active));
+    assert.equal(ops.explicitWatchers, 1);
+    assert.equal(ops.explicitWatchPairs, 2);
+    assert.equal(ops.watchersWithoutEmail, active ? 0 : 1);
+    assert.equal(ops.watchesWithoutEmail, active ? 0 : 2);
+    assert.equal(summary.programLifecycle.watches.programPairs, 2);
+  };
+  await verify(false);
+  add('valid', 'learner', iso(), 'both');
+  add('duplicate', 'learner');
+  await verify(true);
+  w.run("insert into beta_product_events(id,workspace_id,event_name) values('e','learner','alerts_enabled')");
+  w.run("update watch_requests set unsubscribed_at=? where id in ('valid','duplicate')", iso());
+  await verify(false);
+  add('again', 'learner');
+  await verify(true);
+  assert.equal(w.mail.length, 0);
+});
+
+test('intake deduplicates confirmed and pending addresses and excludes internal profiles', async t => {
+  const w = lab(t);
+  const c = lab(t, true);
+  w.env.CAPTURE_DB = c.env.DB;
+  for (const name of ['learner','internal']) {
+    const user = w.person(name);
+    const hash = createHash('sha256').update('applyfirst-waitlist-email:' + user.email).digest('hex');
+    w.run('update beta_invitations set recipient_email_hash=? where code_label=?', hash, name);
+    c.run('insert into waitlist_requests(email,class_year) values(?,?)', user.email, name);
+  }
+  w.run("update beta_access_workspaces set tester_segment='other' where id='internal'");
+  c.run(`insert into waitlist_requests(email,email_confirmation_required) values
+    (' LEARNER@example.invalid ',1),('pending@example.invalid',1),('pending@example.invalid',1)`);
+  const { waitlist } = await w.api('/analytics/summary');
+  assert.equal(waitlist.total, 1);
+  assert.equal(waitlist.uniqueEmails, 1);
+  assert.equal(waitlist.pendingConfirmation, 1);
+  assert.equal(waitlist.pipeline.openedFromWaitlist, 1);
+  assert.equal(waitlist.pipeline.stillWaiting, 0);
+  assert.deepEqual(waitlist.segments.classYears, [{ label: 'learner', students: 1 }]);
+});
+
+test('multiple formats and requests count one student and exclude skipped sends', async t => {
+  const w = lab(t);
+  w.person('learner');
+  w.person('internal');
+  w.run("update beta_access_workspaces set tester_segment='other' where id='internal'");
+  for (const [id, format, status, owner] of [
+    ['a','immediate','sent','learner'], ['b','digest','sent','learner'],
+    ['c','digest','skipped','learner'], ['d','digest','sent','internal'],
+  ]) {
+    w.run('insert into watch_requests(id,workspace_id) values(?,?)', id, owner);
+    w.run(`insert into proactive_delivery_batches(id,workspace_id,watch_request_id,delivery_class,
+      delivery_format,status,entry_source,dedupe_key,engagement_token_hash)
+      values(?,?,?,'discover',?,?,'test',?,?)`, id, owner, id, format, status, id, id);
+    if (status !== 'sent') continue;
+    w.run("insert into proactive_delivery_engagement_events(id,batch_id,action) values(?,?,'useful')", id, id);
+    const entrySource = format === 'digest' ? 'personalized_discovery_digest' : 'watched_program_alert';
+    w.run("insert into beta_product_events(id,workspace_id,event_name,context_json) values(?,?,'program_saved',?)",
+      id, owner, JSON.stringify({ entrySource }));
+  }
+  const data = await w.api('/analytics/summary');
+  const { summary, engagement, downstream } = data.proactiveDelivery;
+  assert.equal(summary.reachedRecipients, 1);
+  assert.equal(summary.attemptedDeliveries, 2);
+  assert.equal(summary.skipped, 1);
+  assert.equal(summary.digest, 1);
+  assert.equal(engagement.find(row => row.deliveryFormat === 'all').recipients, 1);
+  assert.equal(downstream.find(row => row.entrySource === 'email').students, 1);
+  assert.equal(data.alertEngagement[0].participants, 1);
+  assert.equal(data.alertEngagement[0].events, 2);
+  assert.equal(data.reliability.deliveries.sent, 2);
+});
 
 test('outreach attributes joins once and reflects current alert consent and Watches', async t => {
   const w = lab(t);
@@ -908,6 +1220,8 @@ test('personal link exchange stays on one workspace, is single-use, and never ac
   assert.equal(w.one('select count(*) n from watch_requests').n, 0);
   const attempts = await Promise.all([attempt({}), attempt({})]);
   assert.equal(attempts.filter(response => response.status === 201).length, 1);
+  assert.equal(w.one("select count(*) n from beta_product_events where event_name='alerts_enabled'").n, 1);
+  assert.equal(w.one("select count(*) n from beta_product_events where event_name='focus_saved'").n, 1);
   assert.equal(w.one('select count(*) n from watch_requests').n, 1);
   assert.equal(c.one("select count(*) n from waitlist_requests where source='applyfirst-beta-email-alert'").n, 1);
   assert.equal(w.one('select workspace_id from watch_requests').workspace_id, manual.workspaceId);

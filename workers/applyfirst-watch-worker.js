@@ -1,5 +1,10 @@
+import { activationEvents, productEvent, serverEvents, trackingId, workspaceEvents } from './product-events.js';
 import { appliedAiSearchAt, isAppliedAiLead } from './applied-ai-radar.js';
 import { buildAccessEmail } from './access-emails.js';
+import {
+  ACTIVE_EMAIL_SQL, ACTIVE_EMAIL_WORKSPACES_SQL, PROFILE_COUNTS_SQL,
+  STUDENT_WORKSPACE_IDS_SQL, WATCH_COUNTS_SQL, executiveMetrics, engagementMetrics,
+} from './beta-metrics.js';
 import { saveWaitlistRequest } from './applyfirst-capture-worker.js';
 import { opportunities } from '../src/opportunities.js';
 import {
@@ -49,23 +54,13 @@ const DEFAULT_SCHEDULED_DISCOVERY_RESULTS_PER_QUERY = 3;
 const AUTO_SENDABLE_CONFIDENCES = new Set(['high']);
 const BETA_WORKSPACE_CODE_PATTERN = /^(?:AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]|AFS-[A-F0-9]{64})$/;
 const PRODUCT_EVENT_TIME_SQL = "coalesce(nullif(occurred_at, ''), created_at)";
-const STUDENT_WORKSPACE_IDS_SQL = `select id from beta_access_workspaces
-  where coalesce(nullif(tester_segment, ''), 'unknown') != 'other'`;
 const PRODUCT_EVENT_NAMES = new Set([
-  'session_started',
+  ...serverEvents,
+  'setup_viewed',
   'search_used',
   'program_viewed',
-  'program_saved',
-  'program_unsaved',
-  'watch_started',
-  'watch_stopped',
-  'application_recorded',
-  'application_outcome_updated',
-  'focus_saved',
-  'alerts_enabled',
   'official_source_clicked',
   'contribution_submitted',
-  'outcome_reported',
 ]);
 const PRODUCT_OUTCOMES = new Set(['found_relevant_program', 'applied_earlier', 'not_yet']);
 const PRODUCT_EVENT_CONTEXT_FIELDS = new Set([
@@ -86,6 +81,7 @@ const CLIENT_ERROR_OPERATIONS = new Set([
   'program_watch_save',
   'application_attempts_load',
   'application_attempt_save',
+  'product_event',
   'application_outcome_save',
   'watch_setup_capture',
   'watch_setup_save',
@@ -416,7 +412,7 @@ async function handleRequest(request, env, ctx) {
         ]);
         return jsonResponse(env, { ok: true });
       }
-      return jsonResponse(env, await getBetaWorkspace(env, body.accessCode, body.signupEmail));
+      return jsonResponse(env, await getBetaWorkspace(env, body.accessCode, body.signupEmail, body.sessionId));
     }
 
     if (request.method === 'POST' && url.pathname === '/workspace') {
@@ -899,7 +895,7 @@ async function verifiedSignup(env, invitation, signupEmail, workspaceId) {
   }
 }
 
-async function getBetaWorkspace(env, code, signupEmail) {
+async function getBetaWorkspace(env, code, signupEmail, sessionId) {
   const accessCode = normalizeAccessCode(code);
 
   if (!BETA_WORKSPACE_CODE_PATTERN.test(accessCode)) {
@@ -918,6 +914,14 @@ async function getBetaWorkspace(env, code, signupEmail) {
     .bind(accessCodeHash)
     .first();
 
+  if (row && trackingId(sessionId)) {
+    try {
+      await productEvent(env.DB, row.id, { sessionId }, 'session_started', new Date().toISOString()).run();
+    } catch {
+      // A later load retries this session without blocking read access.
+      console.warn('[ApplyFirst] Session tracking unavailable');
+    }
+  }
   const state = row ? parseJsonObject(row.state_json) : null;
   if (session && (session.recovery !== 0 || session.signupId)) {
     signupEmail = null;
@@ -973,7 +977,7 @@ async function saveBetaWorkspace(env, body) {
   const accessCodeHash = await resolveWorkspaceHash(env, accessCode);
   const now = new Date().toISOString();
   const existing = await env.DB.prepare(
-    `select id, tester_segment as testerSegment
+    `select id, tester_segment as testerSegment, state_json, revision
      from beta_access_workspaces
      where access_code_hash = ?
      limit 1`,
@@ -999,7 +1003,7 @@ async function saveBetaWorkspace(env, body) {
 
   let write;
   if (existing?.id) {
-    write = await env.DB.prepare(
+    write = env.DB.prepare(
       `update beta_access_workspaces
        set code_label = ?,
            revision = revision + 1,
@@ -1009,10 +1013,9 @@ async function saveBetaWorkspace(env, body) {
            updated_at = ?
        where id = ? and revision = ?`,
     )
-      .bind(codeLabel, stateJson, testerSegment, now, now, existing.id, body.revision)
-      .run();
+      .bind(codeLabel, stateJson, testerSegment, now, now, existing.id, body.revision);
   } else if (body.revision === 0) {
-    write = await env.DB.prepare(
+    write = env.DB.prepare(
       `insert into beta_access_workspaces (
         id,
         access_code_hash,
@@ -1023,9 +1026,17 @@ async function saveBetaWorkspace(env, body) {
         updated_at
       ) values (?, ?, ?, ?, ?, ?, ?) on conflict(access_code_hash) do nothing`,
     )
-      .bind(workspaceId, accessCodeHash, codeLabel, stateJson, testerSegment, now, now)
-      .run();
+      .bind(workspaceId, accessCodeHash, codeLabel, stateJson, testerSegment, now, now);
   }
+  if (!write || (existing?.revision != null && existing.revision !== body.revision)) {
+    throw httpError(409, 'Workspace changed on another device.');
+  }
+  const previous = existing ? parseJsonObject(existing.state_json) || {} : null;
+  const attribution = body.deliveryProgramId
+    ? await mutationContext(env, workspaceId, body.deliveryProgramId, body) : null;
+  const events = workspaceEvents(env.DB, workspaceId, body, previous, normalized, now, attribution);
+  const results = await env.DB.batch(existing ? [...events, write] : [write, ...events]);
+  write = results[existing ? events.length : 0];
   if (!write?.meta.changes) throw httpError(409, 'Workspace changed on another device.');
 
   return {
@@ -1061,7 +1072,6 @@ async function requireActiveBetaInvitation(env, accessCodeHash) {
 async function recordProductEvent(env, body) {
   const accessCode = normalizeAccessCode(body.accessCode || body.code);
   const eventName = cleanString(body.eventName || body.event, 80).toLowerCase();
-  const outcome = cleanString(body.outcome, 80).toLowerCase();
 
   if (!BETA_WORKSPACE_CODE_PATTERN.test(accessCode)) {
     throw httpError(400, 'A valid beta workspace code is required.');
@@ -1071,9 +1081,6 @@ async function recordProductEvent(env, body) {
     throw httpError(400, 'Unsupported product event.');
   }
 
-  if (eventName === 'outcome_reported' && !PRODUCT_OUTCOMES.has(outcome)) {
-    throw httpError(400, 'Choose a supported beta outcome.');
-  }
 
   const accessCodeHash = await resolveWorkspaceHash(env, accessCode);
   await requireActiveBetaInvitation(env, accessCodeHash);
@@ -1090,7 +1097,12 @@ async function recordProductEvent(env, body) {
     throw httpError(409, 'Beta workspace is still initializing. Try again shortly.');
   }
 
-  const eventId = cleanString(body.eventId, 120) || crypto.randomUUID();
+  // Older tabs still POST these events after the server has recorded them.
+  if (serverEvents.has(eventName)) return { ok: true, ignored: true };
+  const sessionId = trackingId(body.sessionId);
+  const eventId = trackingId(body.eventId) || crypto.randomUUID();
+  const receiptId = eventName === 'setup_viewed' && sessionId
+    ? `setup:${workspace.id}:${sessionId}` : `client:${workspace.id}:${eventId}`;
   const occurredAt = normalizeEventTimestamp(body.occurredAt);
   const context = await resolveProductEventContext(
     env,
@@ -1099,7 +1111,7 @@ async function recordProductEvent(env, body) {
     normalizeProductEventContext(body.context),
   );
 
-  await env.DB.prepare(
+  const recorded = await env.DB.prepare(
     `insert or ignore into beta_product_events (
       id,
       workspace_id,
@@ -1112,17 +1124,18 @@ async function recordProductEvent(env, body) {
     ) values (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
-      eventId,
+      receiptId,
       workspace.id,
-      cleanString(body.sessionId, 120),
+      sessionId,
       eventName,
       cleanString(body.programId, 160),
-      eventName === 'outcome_reported' ? outcome : '',
+      '',
       JSON.stringify(context),
       occurredAt,
     )
     .run();
 
+  if (recorded.meta?.changes === 0) return { ok: true, eventId, duplicate: true };
   await env.DB.prepare(
     `update beta_access_workspaces
      set last_seen_at = case
@@ -1577,12 +1590,15 @@ async function createApplicationAttempt(env, body) {
   const attemptYear = /^\d{4}/.test(appliedAt) ? appliedAt.slice(0, 4) : '';
   const cycleLabel = body.cycleUnspecified === true ? '' : suppliedCycleLabel || attemptYear;
   const allowDuplicate = body.allowDuplicate === true;
-  const idempotencyKey = allowDuplicate ? null : buildApplicationAttemptKey(cycleLabel, appliedAt);
+  const requestId = trackingId(body.requestId);
+  const idempotencyKey = allowDuplicate
+    ? (requestId ? `additional:${requestId}` : null)
+    : buildApplicationAttemptKey(cycleLabel, appliedAt);
   const creationMode = allowDuplicate ? 'explicit_additional' : 'ordinary';
   const outcome = normalizeRequiredEnum(body.outcome || 'pending', APPLICATION_OUTCOMES, 'application outcome');
   const source = allowDuplicate ? 'student_add_another_application' : 'student_mark_applied';
 
-  const insertResult = await env.DB.prepare(
+  const insert = env.DB.prepare(
     `insert or ignore into beta_application_attempts (
       id, workspace_id, program_id, applied_at, cycle_label,
       idempotency_key, creation_mode, outcome, outcome_updated_at,
@@ -1602,8 +1618,14 @@ async function createApplicationAttempt(env, body) {
       source,
       now,
       now,
-    )
-    .run();
+    );
+  const [insertResult] = await env.DB.batch([
+    insert,
+    productEvent(env.DB, workspace.id, body, 'application_recorded', now, {
+      program: programId, context: { ...await mutationContext(env, workspace.id, programId, body), source },
+      condition: 'exists (select 1 from beta_application_attempts where id=?)', args: [id],
+    }),
+  ]);
 
   const created = Number(insertResult.meta?.changes ?? 1) > 0;
 
@@ -1694,13 +1716,21 @@ async function updateApplicationOutcome(env, attemptIdValue, body) {
   const attemptId = cleanString(attemptIdValue, 160);
   const outcome = normalizeRequiredEnum(body.outcome, APPLICATION_OUTCOMES, 'application outcome');
   const now = new Date().toISOString();
-  const result = await env.DB.prepare(
+  const update = env.DB.prepare(
     `update beta_application_attempts
      set outcome = ?, outcome_updated_at = ?, updated_at = ?
      where id = ? and workspace_id = ?`,
   )
-    .bind(outcome, outcome === 'pending' ? null : now, now, attemptId, workspace.id)
-    .run();
+    .bind(outcome, outcome === 'pending' ? null : now, now, attemptId, workspace.id);
+  const [, result] = await env.DB.batch([
+    env.DB.prepare(`insert into beta_product_events
+      (id,workspace_id,session_id,event_name,program_id,outcome,context_json,occurred_at)
+      select ?,workspace_id,?,'application_outcome_updated',program_id,?,?,?
+      from beta_application_attempts where id=? and workspace_id=? and outcome!=?`)
+      .bind(crypto.randomUUID(), trackingId(body.sessionId), outcome, JSON.stringify({ source: outcome }),
+        now, attemptId, workspace.id, outcome),
+    update,
+  ]);
 
   if (!Number(result.meta?.changes || 0)) {
     throw httpError(404, 'Application attempt was not found.');
@@ -1714,10 +1744,7 @@ async function getProgramWatches(env, credential) {
   const subscription = await env.DB.prepare(
     `select class_year as classYear, role_track as roleTrack, priority, send_timing as sendTiming
      from watch_requests
-     where workspace_id = ? and status = 'active'
-       and coalesce(unsubscribed_at, '') = '' and trim(coalesce(email, '')) != ''
-       and coalesce(notification_consent_at, '') != ''
-       and preferred_contact_method in ('email', 'both')
+     where workspace_id = ? and ${ACTIVE_EMAIL_SQL}
      order by created_at desc, id desc limit 1`,
   ).bind(workspace.id).first();
   const catalog = await env.DB.prepare(
@@ -1792,7 +1819,7 @@ async function saveProgramWatch(env, body) {
     if (conflict) throw httpError(409, 'Only one Akuna Sneak Peek session is allowed per recruiting season.');
   }
   const now = new Date().toISOString();
-  await env.DB.prepare(
+  const watch = env.DB.prepare(
     `insert into beta_program_watches (
       id, workspace_id, program_id, is_watching, started_at, stopped_at, updated_at, eligibility_key
     ) values (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1817,8 +1844,16 @@ async function saveProgramWatch(env, body) {
       body.watching ? null : now,
       now,
       key || null,
-    )
-    .run();
+    );
+  await env.DB.batch([
+    productEvent(env.DB, workspace.id, body, body.watching ? 'watch_started' : 'watch_stopped', now, {
+      program: programId, context: await mutationContext(env, workspace.id, programId, body),
+      condition: `coalesce((select is_watching from beta_program_watches
+        where workspace_id=? and program_id=?),0) != ?`,
+      args: [workspace.id, programId, body.watching ? 1 : 0],
+    }),
+    watch,
+  ]);
 
   if (body.watching) {
     await env.DB.prepare(
@@ -2511,6 +2546,8 @@ async function getBetaAnalyticsSummary(env) {
   const since30Days = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
   const funnelEvents = [
     'session_started',
+    'setup_viewed',
+    'browse_without_alerts',
     'program_viewed',
     'program_saved',
     'watch_started',
@@ -2523,24 +2560,24 @@ async function getBetaAnalyticsSummary(env) {
   const [
     workspaceTotals,
     funnelResult,
-    activatedResult,
+    combinedEventResult,
     returningResult,
     outcomesResult,
     meaningfulOutcomesResult,
     topProgramsResult,
     alertEngagementResult,
-    waitlistTotals,
-    waitlistPipeline,
+    waitlist,
     studentValue,
     independentUsability,
     reliability,
     operations,
-    waitlistSegments,
     invitations,
     programLifecycle,
     proactiveDelivery,
     metricFreshness,
     outreach,
+    overview,
+    engagement,
   ] = await Promise.all([
     env.DB.prepare(
       `select
@@ -2638,20 +2675,18 @@ async function getBetaAnalyticsSummary(env) {
          and program_id != ''
          and event_name in ('program_viewed', 'program_saved', 'official_source_clicked')
        group by program_id
-       order by saves desc, sourceClicks desc, uniqueViewers desc
-       limit 8`,
+       order by saves desc, sourceClicks desc, uniqueViewers desc`,
     )
       .bind(since30Days)
       .all(),
     env.DB.prepare(
       `with engagement as (
-         select action,
-           'watch:' || watch_request_id as participant_id,
-           created_at
-         from alert_engagement_events
+         select event.action, request.workspace_id as participant_id, event.created_at
+         from alert_engagement_events event
+         join watch_requests request on request.id=event.watch_request_id
          union all
          select event.action,
-           'watch:' || batch.watch_request_id as participant_id,
+           batch.workspace_id as participant_id,
            event.created_at
          from proactive_delivery_engagement_events event
          inner join proactive_delivery_batches batch on batch.id = event.batch_id
@@ -2661,41 +2696,40 @@ async function getBetaAnalyticsSummary(env) {
         count(*) as events
        from engagement
        where created_at >= ?
+         and participant_id in (${STUDENT_WORKSPACE_IDS_SQL})
        group by action`,
     )
       .bind(since30Days)
       .all(),
-    getCaptureWaitlistTotals(env),
-    getCaptureWaitlistPipeline(env),
+    getCaptureWaitlistMetrics(env),
     getStudentValueMetrics(env, since30Days),
     getIndependentUsabilityMetrics(env, since30Days),
     getReliabilityMetrics(env, since30Days),
     getOperationsMetrics(env, since7Days, since30Days),
-    getCaptureWaitlistSegments(env),
     getBetaInvitationMetrics(env, since30Days),
     getProgramLifecycleMetrics(env, since30Days),
     getProactiveDeliveryMetrics(env, since30Days),
     getMetricFreshness(env),
     getInvitationOutreach(env),
+    executiveMetrics(env.DB, now),
+    engagementMetrics(env.DB, now),
   ]);
 
   return {
     ok: true,
     generatedAt: new Date().toISOString(),
     windowStartedAt: since30Days,
+    overview,
+    engagement,
     periodDays: 30,
     workspaces: {
       total: Number(workspaceTotals?.total || 0),
       active7Days: Number(workspaceTotals?.active7Days || 0),
       active30Days: Number(workspaceTotals?.active30Days || 0),
-      activated30Days: Number(activatedResult?.count || 0),
+      savedFocusAndAlertEvents30Days: Number(combinedEventResult?.count || 0),
       returning30Days: Number(returningResult?.count || 0),
     },
-    waitlist: {
-      ...waitlistTotals,
-      pipeline: waitlistPipeline,
-      segments: waitlistSegments,
-    },
+    waitlist,
     invitations,
     outreach,
     funnel: normalizeCountRows(funnelResult.results, 'eventName'),
@@ -2713,11 +2747,10 @@ async function getBetaAnalyticsSummary(env) {
     proactiveDelivery,
     metricFreshness: {
       ...metricFreshness,
-      latestWaitlistSignupAt: waitlistTotals.latestSignupAt || null,
+      latestWaitlistSignupAt: waitlist.latestSignupAt || null,
     },
     independentUsability: {
       ...independentUsability,
-      setupCompleted30Days: Number(activatedResult?.count || 0),
       ordinaryReturn30Days: Number(returningResult?.count || 0),
     },
     reliability,
@@ -2731,7 +2764,8 @@ async function getMetricFreshness(env) {
       (select max(${PRODUCT_EVENT_TIME_SQL}) from beta_product_events
        where workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})) as latestProductActivityAt,
       (select max(last_checked_at) from official_sources where enabled = 1) as latestSourceCheckAt,
-      (select max(coalesce(sent_at, attempted_at, created_at)) from proactive_delivery_batches) as latestProactiveDeliveryAt,
+      (select max(coalesce(sent_at, attempted_at, created_at)) from proactive_delivery_batches
+       where workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})) as latestProactiveDeliveryAt,
       (select max(updated_at) from beta_program_evidence
        where workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})) as latestStudentEvidenceAt,
       (select max(applied_at) from beta_application_attempts
@@ -2751,14 +2785,14 @@ async function getProactiveDeliveryMetrics(env, since30Days) {
   const [summaryRow, deliveryRows, engagementRows, downstreamRows, valueRow, unsubscribeRow, runRow] = await Promise.all([
     env.DB.prepare(
       `select
-        count(distinct watch_request_id) as recipientsWithBatch,
-        count(distinct case when status = 'sent' then watch_request_id end) as reachedRecipients,
-        count(*) as attemptedDeliveries,
+        count(distinct workspace_id) as recipientsWithBatch,
+        count(distinct case when status = 'sent' then workspace_id end) as reachedRecipients,
+        count(case when status in ('sent','failed') then 1 end) as attemptedDeliveries,
         count(case when status = 'sent' then 1 end) as sent,
         count(case when status = 'failed' then 1 end) as failed,
         count(case when status in ('skipped', 'unsubscribed') then 1 end) as skipped,
-        count(case when delivery_format = 'immediate' then 1 end) as immediate,
-        count(case when delivery_format = 'digest' then 1 end) as digest
+        count(case when status = 'sent' and delivery_format = 'immediate' then 1 end) as immediate,
+        count(case when status = 'sent' and delivery_format = 'digest' then 1 end) as digest
        from proactive_delivery_batches batch
        where batch.created_at >= ?
          and batch.workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})`,
@@ -2769,7 +2803,7 @@ async function getProactiveDeliveryMetrics(env, since30Days) {
         delivery_class as deliveryClass,
         status,
         count(*) as deliveries,
-        count(distinct watch_request_id) as recipients
+        count(distinct workspace_id) as recipients
        from proactive_delivery_batches batch
        where batch.created_at >= ?
          and batch.workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
@@ -2777,33 +2811,34 @@ async function getProactiveDeliveryMetrics(env, since30Days) {
        order by delivery_format, delivery_class, status`,
     ).bind(since30Days).all(),
     env.DB.prepare(
-      `select
-        batch.delivery_format as deliveryFormat,
-        event.action,
-        count(*) as events,
-        count(distinct batch.watch_request_id) as recipients
-       from proactive_delivery_engagement_events event
-       inner join proactive_delivery_batches batch on batch.id = event.batch_id
-       where event.created_at >= ?
-         and batch.workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
-       group by batch.delivery_format, event.action
-       order by batch.delivery_format, event.action`,
+      `with feedback as (
+         select batch.delivery_format as deliveryFormat, event.action, batch.workspace_id
+         from proactive_delivery_engagement_events event
+         join proactive_delivery_batches batch on batch.id=event.batch_id
+         where event.created_at >= ? and batch.workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
+       )
+       select deliveryFormat, action, count(*) as events, count(distinct workspace_id) as recipients
+       from feedback group by deliveryFormat, action
+       union all
+       select 'all', action, count(*), count(distinct workspace_id) from feedback group by action`,
     ).bind(since30Days).all(),
     env.DB.prepare(
-      `select
-        json_extract(context_json, '$.entrySource') as entrySource,
-        event_name as eventName,
-        count(*) as events,
-        count(distinct workspace_id) as students
-       from beta_product_events
-       where ${PRODUCT_EVENT_TIME_SQL} >= ?
-         and workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
-         and json_extract(context_json, '$.entrySource') in (
-           'watched_program_alert', 'personalized_discovery_digest', 'prepare_alert',
-           'manual_library', 'search', 'direct_or_shared_link'
-         )
-       group by entrySource, event_name
-       order by entrySource, event_name`,
+      `with activity as (
+         select json_extract(context_json, '$.entrySource') as entrySource,
+           event_name as eventName, workspace_id
+         from beta_product_events
+         where ${PRODUCT_EVENT_TIME_SQL} >= ? and workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
+           and json_extract(context_json, '$.entrySource') in (
+             'watched_program_alert','personalized_discovery_digest','prepare_alert',
+             'manual_library','search','direct_or_shared_link'
+           )
+       )
+       select entrySource, eventName, count(*) as events, count(distinct workspace_id) as students
+       from activity group by entrySource, eventName
+       union all
+       select 'email', eventName, count(*), count(distinct workspace_id) from activity
+       where entrySource in ('watched_program_alert','personalized_discovery_digest','prepare_alert')
+       group by eventName`,
     ).bind(since30Days).all(),
     env.DB.prepare(
       `select
@@ -2832,13 +2867,13 @@ async function getProactiveDeliveryMetrics(env, since30Days) {
        left join beta_program_evidence evidence
          on evidence.workspace_id = batch.workspace_id
         and evidence.program_id = item.program_id
-       where batch.sent_at >= ?
+       where batch.status='sent' and batch.sent_at >= ?
          and batch.workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})`,
     ).bind(since30Days).first(),
     env.DB.prepare(
-      `select count(distinct id) as recipients
+      `select count(distinct workspace_id) as recipients
        from watch_requests
-       where unsubscribed_at is not null
+       where workspace_id in (${STUDENT_WORKSPACE_IDS_SQL}) and unsubscribed_at is not null
          and unsubscribed_at >= ?`,
     ).bind(since30Days).first(),
     env.DB.prepare(
@@ -3001,6 +3036,9 @@ async function getBetaParticipantActivity(env, url) {
     env.DB.prepare(
       `with workspace_page as (
         select workspace.id, workspace.code_label, workspace.tester_segment,
+          case when json_valid(workspace.state_json)
+            then coalesce(json_array_length(workspace.state_json, '$.savedIds'), 0)
+            else 0 end as current_saves,
           workspace.created_at, workspace.last_seen_at,
           max(
             coalesce(workspace.last_seen_at, ''),
@@ -3046,6 +3084,7 @@ async function getBetaParticipantActivity(env, url) {
         w.tester_segment as testerSegment,
         w.created_at as firstSeenAt,
         w.last_seen_at as lastSeenAt,
+        w.current_saves as currentSaves,
         w.latest_activity_at as latestActivityAt,
         count(distinct e.session_id) as sessions,
         count(distinct substr(coalesce(nullif(e.occurred_at, ''), e.created_at), 1, 10)) as activeDays,
@@ -3053,7 +3092,8 @@ async function getBetaParticipantActivity(env, url) {
         count(distinct case when e.event_name = 'program_saved' then e.program_id end) as programsSaved,
         count(distinct case when e.event_name = 'watch_started' then e.program_id end) as programsWatched,
         max(case when e.event_name = 'focus_saved' then 1 else 0 end) as focusCompleted,
-        max(case when e.event_name = 'alerts_enabled' then 1 else 0 end) as alertsEnabled,
+        w.id in (${ACTIVE_EMAIL_WORKSPACES_SQL}) as alertsEnabled,
+        (select count(*) from beta_program_watches where workspace_id=w.id and is_watching=1) as currentWatches,
         count(case when e.event_name = 'official_source_clicked' then 1 end) as sourceClicks,
         count(case when e.event_name = 'contribution_submitted' then 1 end) as contributions,
         exists(
@@ -3168,9 +3208,11 @@ async function getBetaParticipantActivity(env, url) {
       activeDays: Number(row.activeDays || 0),
       programViews: Number(row.programViews || 0),
       programsSaved: Number(row.programsSaved || 0),
+      currentSaves: Number(row.currentSaves || 0),
       programsWatched: Number(row.programsWatched || 0),
       focusCompleted: Boolean(row.focusCompleted),
       alertsEnabled: Boolean(row.alertsEnabled),
+      currentWatches: Number(row.currentWatches || 0),
       sourceClicks: Number(row.sourceClicks || 0),
       contributions: Number(row.contributions || 0),
       eligibleActivated: Boolean(row.eligibleActivated),
@@ -3188,176 +3230,85 @@ async function getBetaParticipantActivity(env, url) {
   return response;
 }
 
-async function getCaptureWaitlistTotals(env) {
-  if (!env.CAPTURE_DB) {
-    return { total: null, uniqueEmails: null, available: false };
-  }
-
-  try {
-    const row = await env.CAPTURE_DB.prepare(
-      `select
-        count(case when email_confirmation_required = 0 or email_confirmed_at is not null then 1 end) as total,
-        count(distinct case
-          when email_confirmation_required = 0 or email_confirmed_at is not null
-          then lower(trim(email))
-        end) as uniqueEmails,
-        count(distinct case
-          when email_confirmation_required = 1 and email_confirmed_at is null
-          then lower(trim(email))
-        end) as pendingConfirmation,
-        max(case
-          when email_confirmation_required = 0 or email_confirmed_at is not null
-          then created_at
-        end) as latestSignupAt
-       from waitlist_requests
-       where email is not null
-         and trim(email) != ''
-         and source = 'applyfirst-waitlist'`,
-    ).first();
-
-    return {
-      total: Number(row?.total || 0),
-      uniqueEmails: Number(row?.uniqueEmails || 0),
-      pendingConfirmation: Number(row?.pendingConfirmation || 0),
-      latestSignupAt: row?.latestSignupAt || null,
-      available: true,
-    };
-  } catch (error) {
-    console.error(JSON.stringify({ event: 'capture_waitlist_metrics_failed', error: error.message }));
-    return { total: null, uniqueEmails: null, available: false };
-  }
-}
-
-async function getCaptureWaitlistPipeline(env) {
+async function getCaptureWaitlistMetrics(env) {
   const unavailable = {
-    available: false,
-    interested: null,
-    invitedFromWaitlist: null,
-    openedFromWaitlist: null,
-    stillWaiting: null,
+    available: false, total: null, uniqueEmails: null, pendingConfirmation: null, latestSignupAt: null,
+    pipeline: { available: false, interested: null, invitedFromWaitlist: null, openedFromWaitlist: null, stillWaiting: null },
+    segments: { available: false, classYears: [], interests: [] },
   };
-
   if (!env.CAPTURE_DB) return unavailable;
-
   try {
-    const [waitlistResult, invitationResult] = await Promise.all([
+    const [waitlist, registry] = await Promise.all([
       env.CAPTURE_DB.prepare(
-        `select lower(trim(email)) as email
-         from waitlist_requests
-         where email is not null
-           and trim(email) != ''
-           and source = 'applyfirst-waitlist'
-           and (email_confirmation_required = 0 or email_confirmed_at is not null)
-         group by lower(trim(email))`,
+        `with signups as (
+          select lower(trim(email)) as email, class_year, interest,
+            strftime('%Y-%m-%dT%H:%M:%fZ',created_at) as created_at, id,
+            (email_confirmation_required=0 or email_confirmed_at is not null) as eligible
+          from waitlist_requests where source='applyfirst-waitlist' and trim(email)!=''
+        ), ranked as (
+          select *, sum(eligible) over (partition by email) as submissions,
+            row_number() over (partition by email order by eligible desc, datetime(created_at) desc, id desc) as rank
+          from signups
+        )
+        select email, submissions, class_year, interest, created_at from ranked where rank=1`,
       ).all(),
       env.DB.prepare(
-        `select invitation.recipient_email_hash as recipientEmailHash,
-          invitation.status,
-          invitation.tester_segment as testerSegment,
+        `select invitation.recipient_email_hash as recipientEmailHash, invitation.status,
+          case when workspace.tester_segment='other' then 'other' else invitation.tester_segment end as testerSegment,
           workspace.id as workspaceId
-         from beta_invitations invitation
-         left join beta_access_workspaces workspace
-           on workspace.access_code_hash = invitation.access_code_hash
-         where invitation.recipient_email_hash is not null
-           and invitation.recipient_email_hash != ''`,
+         from beta_invitations invitation left join beta_access_workspaces workspace
+           on workspace.access_code_hash=invitation.access_code_hash
+         where invitation.recipient_email_hash is not null`,
       ).all(),
     ]);
-    const waitlistHashes = new Set(await Promise.all(
-      (waitlistResult.results || []).map((row) => sha256Hex(`applyfirst-waitlist-email:${row.email}`)),
-    ));
-    const invitedHashes = new Set();
-    const openedHashes = new Set();
-    const studentInvitationHashes = new Set();
-    const internalOnlyHashes = new Set();
-
-    for (const invitation of invitationResult.results || []) {
-      const emailHash = cleanString(invitation.recipientEmailHash, 64).toLowerCase();
-      if (invitation.testerSegment === 'other') {
-        internalOnlyHashes.add(emailHash);
-        continue;
+    const internal = new Set();
+    const students = new Set();
+    const invited = new Set();
+    const opened = new Set();
+    for (const row of registry.results) {
+      const hash = row.recipientEmailHash;
+      if (row.testerSegment === 'other') { internal.add(hash); continue; }
+      students.add(hash);
+      if (!['sent', 'active'].includes(row.status)) continue;
+      invited.add(hash);
+      if (row.workspaceId) opened.add(hash);
+    }
+    const hashes = await Promise.all(waitlist.results.map(row => hashRecipientEmail(row.email)));
+    const eligible = [];
+    let pendingConfirmation = 0, invitedFromWaitlist = 0, openedFromWaitlist = 0;
+    for (const [index, row] of waitlist.results.entries()) {
+      const hash = hashes[index];
+      if (internal.has(hash) && !students.has(hash)) continue;
+      if (!row.submissions) { pendingConfirmation++; continue; }
+      eligible.push(row);
+      if (invited.has(hash)) invitedFromWaitlist++;
+      if (opened.has(hash)) openedFromWaitlist++;
+    }
+    function segments(field) {
+      const counts = new Map();
+      for (const row of eligible) {
+        const label = row[field]?.trim() || 'Not provided';
+        counts.set(label, (counts.get(label) || 0) + 1);
       }
-      studentInvitationHashes.add(emailHash);
-      if (!waitlistHashes.has(emailHash) || !['sent', 'active'].includes(invitation.status)) continue;
-      invitedHashes.add(emailHash);
-      if (invitation.workspaceId) openedHashes.add(emailHash);
+      const rows = [...counts].map(([label, students]) => ({ label, students }))
+        .sort((a, b) => b.students - a.students || a.label.localeCompare(b.label));
+      if (rows.length <= 4) return rows;
+      return [...rows.slice(0, 4), {
+        label: 'Remaining responses', students: rows.slice(4).reduce((sum, row) => sum + row.students, 0),
+      }];
     }
-
-    for (const emailHash of internalOnlyHashes) {
-      if (!studentInvitationHashes.has(emailHash)) waitlistHashes.delete(emailHash);
-    }
-
+    const interested = eligible.length;
     return {
-      available: true,
-      interested: waitlistHashes.size,
-      invitedFromWaitlist: invitedHashes.size,
-      openedFromWaitlist: openedHashes.size,
-      stillWaiting: Math.max(0, waitlistHashes.size - invitedHashes.size),
+      available: true, pendingConfirmation, uniqueEmails: interested,
+      total: eligible.reduce((sum, row) => sum + row.submissions, 0),
+      latestSignupAt: eligible.reduce((last, row) => row.created_at > last ? row.created_at : last, '') || null,
+      pipeline: { available: true, interested, invitedFromWaitlist, openedFromWaitlist,
+        stillWaiting: interested - invitedFromWaitlist },
+      segments: { available: true, classYears: segments('class_year'), interests: segments('interest') },
     };
-  } catch (error) {
-    console.error(JSON.stringify({ event: 'capture_waitlist_pipeline_failed', error: error.message }));
+  } catch {
+    console.warn('[ApplyFirst] Waitlist metrics unavailable');
     return unavailable;
-  }
-}
-
-async function getCaptureWaitlistSegments(env) {
-  if (!env.CAPTURE_DB) {
-    return { available: false, classYears: [], interests: [] };
-  }
-
-  try {
-    const [classYears, interests] = await Promise.all([
-      env.CAPTURE_DB.prepare(
-        `with latest_waitlist as (
-          select email, class_year, interest,
-            row_number() over (
-              partition by lower(trim(email))
-              order by datetime(created_at) desc, id desc
-            ) as row_number
-          from waitlist_requests
-          where email is not null
-            and trim(email) != ''
-            and source = 'applyfirst-waitlist'
-            and (email_confirmation_required = 0 or email_confirmed_at is not null)
-        )
-         select coalesce(nullif(trim(class_year), ''), 'Not provided') as label,
-          count(distinct lower(email)) as students
-         from latest_waitlist
-         where row_number = 1
-         group by label
-         order by students desc
-         limit 12`,
-      ).all(),
-      env.CAPTURE_DB.prepare(
-        `with latest_waitlist as (
-          select email, class_year, interest,
-            row_number() over (
-              partition by lower(trim(email))
-              order by datetime(created_at) desc, id desc
-            ) as row_number
-          from waitlist_requests
-          where email is not null
-            and trim(email) != ''
-            and source = 'applyfirst-waitlist'
-            and (email_confirmation_required = 0 or email_confirmed_at is not null)
-        )
-         select coalesce(nullif(trim(interest), ''), 'Not provided') as label,
-          count(distinct lower(email)) as students
-         from latest_waitlist
-         where row_number = 1
-         group by label
-         order by students desc
-         limit 12`,
-      ).all(),
-    ]);
-
-    return {
-      available: true,
-      classYears: normalizeSegmentRows(classYears.results),
-      interests: normalizeSegmentRows(interests.results),
-    };
-  } catch (error) {
-    console.error(JSON.stringify({ event: 'capture_waitlist_segments_failed', error: error.message }));
-    return { available: false, classYears: [], interests: [] };
   }
 }
 
@@ -3376,7 +3327,11 @@ async function getInvitationOutreach(env) {
       `select campaign, message_kind as kind, max(sent_at) as lastSentAt,
         count(*) as sent, count(joined_at) as joined, sum(alerts_active) as alerts,
         sum(saved_count) as saves, sum(watch_count) as watches
-       from beta_invitation_outcomes
+       from beta_invitation_outcomes o
+       where not exists (select 1 from beta_access_workspaces w
+         where w.access_code_hash=o.access_code_hash and w.tester_segment='other')
+         and not exists (select 1 from beta_invitations i
+           where i.access_code_hash=o.access_code_hash and i.tester_segment='other')
        group by campaign, message_kind
        order by lastSentAt desc, campaign, kind`,
     ).all();
@@ -3412,7 +3367,8 @@ async function getBetaInvitationMetrics(env, since30Days) {
      from beta_invitations invitation
      left join beta_access_workspaces workspace
        on workspace.access_code_hash = invitation.access_code_hash
-     where coalesce(nullif(invitation.tester_segment, ''), 'unknown') != 'other'`,
+     where coalesce(nullif(invitation.tester_segment, ''), 'unknown') != 'other'
+       and coalesce(workspace.tester_segment, '') != 'other'`,
   )
     .bind(since30Days, since30Days)
     .first();
@@ -3636,8 +3592,7 @@ async function getStudentValueMetrics(env, since30Days) {
          and workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
          and relevance_source = 'explicit'
        group by program_id
-       order by relevantStudents desc, students desc
-       limit 12`,
+       order by relevantStudents desc, students desc`,
     ).bind(since30Days).all(),
     env.DB.prepare(
       `select program_id as programId,
@@ -3847,6 +3802,7 @@ async function getReliabilityMetrics(env, since30Days) {
          select alert_candidate_id as candidate_id, sent_at
          from alert_deliveries
          where status = 'sent' and sent_at >= ?
+           and watch_request_id in (select id from watch_requests where workspace_id in (${STUDENT_WORKSPACE_IDS_SQL}))
          union all
          select item.alert_candidate_id as candidate_id, batch.sent_at
          from proactive_delivery_batches batch
@@ -3854,6 +3810,7 @@ async function getReliabilityMetrics(env, since30Days) {
          where batch.status = 'sent'
            and batch.sent_at >= ?
            and item.alert_candidate_id is not null
+           and batch.workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
        )
        select candidate.id,
         coalesce(
@@ -3895,8 +3852,10 @@ async function getReliabilityMetrics(env, since30Days) {
         count(case when status = 'sent' then 1 end) as sent
        from (
          select status, created_at from alert_deliveries
+         where watch_request_id in (select id from watch_requests where workspace_id in (${STUDENT_WORKSPACE_IDS_SQL}))
          union all
          select status, created_at from proactive_delivery_batches
+         where workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
        ) deliveries
        where created_at >= ?`,
     ).bind(since30Days).first(),
@@ -3942,27 +3901,8 @@ async function getReliabilityMetrics(env, since30Days) {
 async function getOperationsMetrics(env, since7Days, since30Days) {
   const [programs, alertProfiles, explicitWatches, time7Days, time30Days] = await Promise.all([
     env.DB.prepare('select count(*) as count from official_sources where enabled = 1').first(),
-    env.DB.prepare(
-      `select count(distinct coalesce(
-          case when watch_requests.workspace_id is not null and watch_requests.workspace_id != ''
-            then 'workspace:' || watch_requests.workspace_id end,
-          case when watch_requests.email is not null and watch_requests.email != ''
-            then 'email:' || lower(watch_requests.email) end,
-          case when watch_requests.phone is not null and watch_requests.phone != ''
-            then 'phone:' || watch_requests.phone end,
-          'request:' || watch_requests.id
-        )) as profiles
-       from watch_requests
-       where watch_requests.status = 'active'
-         and (watch_requests.unsubscribed_at is null or watch_requests.unsubscribed_at = '')`,
-    ).first(),
-    env.DB.prepare(
-      `select count(distinct workspace_id) as students,
-        count(*) as programPairs,
-        count(distinct program_id) as programs
-       from beta_program_watches
-       where is_watching = 1`,
-    ).first(),
+    env.DB.prepare(PROFILE_COUNTS_SQL).first(),
+    env.DB.prepare(WATCH_COUNTS_SQL).first(),
     env.DB.prepare(
       `select category, sum(minutes) as minutes, count(*) as entries
        from operational_time_entries where period_date >= ? group by category`,
@@ -3976,6 +3916,10 @@ async function getOperationsMetrics(env, since7Days, since30Days) {
   return {
     monitoredPrograms: Number(programs?.count || 0),
     activeAlertProfiles: Number(alertProfiles?.profiles || 0),
+    internalEmailProfiles: Number(alertProfiles?.internalProfiles || 0),
+    unlinkedEmailRequests: Number(alertProfiles?.unlinkedRequests || 0),
+    watchersWithoutEmail: Number(explicitWatches?.withoutEmail || 0),
+    watchesWithoutEmail: Number(explicitWatches?.pairsWithoutEmail || 0),
     explicitWatchers: Number(explicitWatches?.students || 0),
     explicitWatchPairs: Number(explicitWatches?.programPairs || 0),
     explicitlyWatchedPrograms: Number(explicitWatches?.programs || 0),
@@ -4307,6 +4251,7 @@ async function saveWatchRequest(request, env, ctx) {
   const alertRevision = crypto.randomUUID();
   const [activationWrite] = await env.DB.batch([
     activationInsert,
+    ...activationEvents(env.DB, workspaceId, body, id, now),
     env.DB.prepare(`update watch_requests set status = 'inactive'
       where workspace_id = ? and id != ? and status='active' and coalesce(unsubscribed_at,'')=''
       and exists (select 1 from watch_requests where id=?)`).bind(workspaceId, id, id),
@@ -11228,6 +11173,17 @@ function normalizeProductEventContext(value) {
   };
 }
 
+async function mutationContext(env, workspaceId, programId, body) {
+  const fallback = { entrySource: body.entrySource === 'search' ? 'search' : 'manual_library' };
+  if (!body.deliveryToken) return fallback;
+  try {
+    return await resolveProductEventContext(env, workspaceId, programId,
+      normalizeProductEventContext({ deliveryToken: body.deliveryToken }));
+  } catch {
+    return fallback;
+  }
+}
+
 async function resolveProductEventContext(env, workspaceId, programId, context) {
   const resolved = { ...context };
   const token = cleanString(resolved.deliveryToken, 240);
@@ -11537,12 +11493,7 @@ function normalizeGroupedRows(rows) {
   }));
 }
 
-function normalizeSegmentRows(rows) {
-  return (rows || []).map((row) => ({
-    label: cleanString(row.label, 160),
-    students: Number(row.students || 0),
-  }));
-}
+
 
 function normalizeTimeRows(rows) {
   const entries = Object.fromEntries(
@@ -11618,6 +11569,7 @@ function normalizeWorkspaceState(value) {
       : null,
     onboardingProgress: {
       welcomePending: onboardingProgress.welcomePending === true,
+      browseWithoutAlerts: onboardingProgress.browseWithoutAlerts === true,
       browsed: Boolean(onboardingProgress.browsed),
       saved: Boolean(onboardingProgress.saved),
       focused: Boolean(onboardingProgress.focused),

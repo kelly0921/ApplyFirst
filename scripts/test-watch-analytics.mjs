@@ -69,10 +69,11 @@ const env = {
           if (/select lower\(trim\(email\)\) as email/i.test(query)) {
             return {
               results: [
-                { email: 'waitlist-one@example.com' },
-                { email: 'waitlist-two@example.com' },
-                { email: 'waitlist-three@example.com' },
-                { email: 'owner@example.com' },
+                { email: 'waitlist-one@example.com', submissions: 2 },
+                { email: 'waitlist-two@example.com', submissions: 1 },
+                { email: 'waitlist-three@example.com', submissions: 1 },
+                { email: 'pending@example.com', submissions: 0 },
+                { email: 'owner@example.com', submissions: 1 },
               ],
             };
           }
@@ -894,7 +895,7 @@ const eventResponse = await watchWorker.fetch(
       accessCode: 'AF-TEST-1234',
       eventId: 'event-1',
       sessionId: 'session-1',
-      eventName: 'program_saved',
+      eventName: 'program_viewed',
       programId: 'example-program',
       context: { view: 'programs', queryLength: 18 },
     }),
@@ -908,7 +909,7 @@ assert.equal(eventResponse.status, 201);
 assert.equal(eventPayload.ok, true);
 const insertEventQuery = queries.find((statement) => /insert or ignore into beta_product_events/i.test(statement.query));
 assert.ok(insertEventQuery);
-assert.equal(insertEventQuery.bindings[3], 'program_saved');
+assert.equal(insertEventQuery.bindings[3], 'program_viewed');
 assert.ok(queries.some((statement) => /update beta_access_workspaces[\s\S]*set last_seen_at/i.test(statement.query)));
 assert.deepEqual(JSON.parse(insertEventQuery.bindings[6]), {
   view: 'programs',
@@ -926,7 +927,7 @@ const deliveryEventResponse = await watchWorker.fetch(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       accessCode: 'AF-TEST-1234',
-      eventName: 'program_saved',
+      eventName: 'program_viewed',
       programId: 'example-program',
       context: {
         view: 'programs',
@@ -952,7 +953,7 @@ const arbitraryEntrySourceResponse = await watchWorker.fetch(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       accessCode: 'AF-TEST-1234',
-      eventName: 'program_saved',
+      eventName: 'program_viewed',
       programId: 'example-program',
       context: { entrySource: 'arbitrary_tracker' },
     }),
@@ -1090,13 +1091,14 @@ const summaryResponse = await watchWorker.fetch(
 const summary = await summaryResponse.json();
 
 assert.equal(summaryResponse.status, 200);
-assert.equal(summary.waitlist.uniqueEmails, 15);
-assert.equal(summary.waitlist.pendingConfirmation, 2);
+assert.equal(summary.waitlist.uniqueEmails, 3);
+assert.equal(summary.waitlist.total, 4);
+assert.equal(summary.waitlist.pendingConfirmation, 1);
 assert.equal(summary.waitlist.pipeline.interested, 3);
 assert.equal(summary.waitlist.pipeline.invitedFromWaitlist, 2);
 assert.equal(summary.waitlist.pipeline.openedFromWaitlist, 1);
 assert.equal(summary.waitlist.pipeline.stillWaiting, 1);
-assert.equal(summary.workspaces.activated30Days, 7);
+assert.equal(summary.workspaces.savedFocusAndAlertEvents30Days, 7);
 assert.equal(summary.workspaces.returning30Days, 6);
 assert.equal(summary.meaningfulOutcomes30Days, 5);
 assert.equal(summary.funnel[0].participants, 8);

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { MetricBar } from './BetaDetails';
 
 const labels = {
   invitation: 'New invitations',
@@ -8,12 +9,12 @@ const labels = {
 
 function Counts({ row }) {
   return <>
-    <td>{row.sent}</td>
-    <td>{row.joined}</td>
-    <td>{row.sent ? `${(100 * row.joined / row.sent).toFixed(1)}%` : 'N/A'}</td>
-    <td>{row.alerts}</td>
-    <td>{row.saves}</td>
-    <td>{row.watches}</td>
+    <td data-label="Sent">{row.sent}</td>
+    <td data-label="Joined">{row.joined}</td>
+    <td data-label="Join rate">{row.sent ? `${(100 * row.joined / row.sent).toFixed(1)}%` : 'N/A'}</td>
+    <td data-label="Email active">{row.alerts}</td>
+    <td data-label="Saves">{row.saves}</td>
+    <td data-label="Watches">{row.watches}</td>
   </>;
 }
 
@@ -39,6 +40,17 @@ export default function InvitationOutreach({ rows }) {
         </select>
       )}
     </label>
+    <div className="bd-outreach">
+      <div>
+        <strong>{total.sent ? Number((total.joined * 100 / total.sent).toFixed(1)) + '%' : '—'}</strong>
+        <b>{total.joined} of {total.sent} joined</b>
+        <span>{total.sent - total.joined} sends without an attributed join</span>
+      </div>
+      <div>{group.map(row => <div key={row.kind}>
+        <div><b>{labels[row.kind] || row.kind}</b><span>{row.joined} of {row.sent} joined</span></div>
+        <MetricBar value={row.joined} max={row.sent} />
+      </div>)}</div>
+    </div>
     <div className="beta-participant-table-wrap" tabIndex={0} role="region" aria-label="Invitation results">
       <table className="beta-participant-table outreach-table" aria-label={`Outreach for ${campaign}`}>
         <thead><tr>

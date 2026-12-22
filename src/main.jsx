@@ -1,6 +1,9 @@
 import { mountVerification } from './verification';
 import { WelcomeSetup, WelcomeComplete } from './WelcomeSetup';
 import InvitationOutreach from './InvitationOutreach';
+import BetaOverview from './BetaOverview';
+import BetaEngagement from './BetaEngagement';
+import { MetricExplorer, MetricBar, MonitoringOverview, ProgramRanking } from './BetaDetails';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { akunaSessions, confirmationKey, timingConfirmationKey } from './confirmed-watch.js';
@@ -10,7 +13,7 @@ import './styles.css';
 import programsScreenshot from '../docs/assets/screenshots/applyfirst-programs-desktop.png';
 import programStatusMixScreenshot from '../docs/assets/screenshots/applyfirst-program-status-mix-desktop.png';
 import { reportClientIssue } from './client-observability';
-import { fetchJson, postJson } from './http';
+import { fetchJson, postJson, postProductEvent } from './http';
 import {
   createApplicationAttempt,
   applySignupDefaults,
@@ -124,6 +127,7 @@ const defaultNewProgramCandidate = {
   source: 'maintainer_research',
 };
 const defaultOnboardingProgress = {
+  browseWithoutAlerts: false,
   browsed: false,
   saved: false,
   focused: false,
@@ -488,7 +492,7 @@ function sendProductEvent(workerBaseUrl, accessCode, sessionId, eventName, detai
     return Promise.resolve();
   }
 
-  return postJson(`${workerBaseUrl}/analytics/events`, {
+  return postProductEvent(`${workerBaseUrl}/analytics/events`, {
     accessCode,
     sessionId,
     eventId: crypto.randomUUID(),
@@ -497,9 +501,7 @@ function sendProductEvent(workerBaseUrl, accessCode, sessionId, eventName, detai
     programId: details.programId || '',
     outcome: details.outcome || '',
     context: details.context || {},
-  }).catch(() => {
-    // Product analytics should never interrupt the student workflow.
-  });
+  }, error => logClientIssue('product_event', error, { accessCode, programId: details.programId }));
 }
 
 function logClientIssue(operation, error, details = {}) {
@@ -965,9 +967,8 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   // Keep the verified contact separate from the public form and the workspace snapshot.
   const [signupPrefill, setSignupPrefill] = useState(null);
   const [welcomeComplete, setWelcomeComplete] = useState(false);
-  const analyticsSessionIdRef = useRef(cleanCaptureMode ? '' : linkSession ? crypto.randomUUID() : getAnalyticsSessionId());
+  const analyticsSessionIdRef = useRef(cleanCaptureMode ? '' : getAnalyticsSessionId());
   const deliveryEntryContextRef = useRef(cleanCaptureMode || linkSession ? null : getInitialDeliveryEntryContext());
-  const analyticsSessionTrackedRef = useRef(false);
   const viewedProgramIdsRef = useRef(new Set());
   const lastTrackedSearchRef = useRef('');
   const applicationAttemptInFlightRef = useRef(new Set());
@@ -1212,6 +1213,17 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   const onboardingComplete = ['focused', 'alerted', 'browsed', 'saved'].every((step) => guideProgress[step]);
   const showFirstSessionGuide = !onboardingProgress.dismissed && !onboardingComplete;
   const canSyncWorkspace = hasAccess && isWorkspaceInviteCode(activeAccessCode) && Boolean(getWorkerBaseUrl(activeWatchEndpoint));
+  const mutationTracking = (programId) => {
+    const delivery = deliveryEntryContextRef.current;
+    return {
+      sessionId: analyticsSessionIdRef.current,
+      entrySource: query.trim() ? 'search' : 'manual_library',
+      ...(delivery && delivery.programId === programId && {
+        deliveryProgramId: programId, deliveryToken: delivery.deliveryToken,
+      }),
+    };
+  };
+
   const trackProductEvent = (eventName, details = {}) => {
     const context = { ...(details.context || {}) };
     const deliveryContext = deliveryEntryContextRef.current;
@@ -1385,7 +1397,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     setWorkspaceSyncState('loading');
     setWorkspaceSyncError('');
 
-    loadBetaWorkspace(getWorkerBaseUrl(activeWatchEndpoint), activeAccessCode, signupEmail)
+    loadBetaWorkspace(getWorkerBaseUrl(activeWatchEndpoint), activeAccessCode, signupEmail, analyticsSessionIdRef.current)
       .then((payload) => {
         if (cancelled) {
           return;
@@ -1573,7 +1585,8 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
         if (!refreshWorkspace) {
           try {
             const saved = await saveBetaWorkspace(baseUrl, activeAccessCode,
-              { ...workspaceState, savedAt: new Date().toISOString() }, previous.revision);
+              { ...workspaceState, savedAt: new Date().toISOString() }, previous.revision,
+              mutationTracking(deliveryEntryContextRef.current?.programId));
             if (workspaceBase.current !== previous) return;
             workspaceBase.current = { revision: saved.revision, state: workspaceState };
             setWorkspaceSyncError('');
@@ -1583,7 +1596,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
             if (error.status !== 409) throw error;
           }
         }
-        const fresh = await loadBetaWorkspace(baseUrl, activeAccessCode, signupEmail);
+        const fresh = await loadBetaWorkspace(baseUrl, activeAccessCode, signupEmail, analyticsSessionIdRef.current);
         if (workspaceBase.current !== previous) return;
         const remote = workspaceFrom(fresh);
         if (!fresh.exists && !creating) throw new Error('Workspace is no longer available.');
@@ -1644,6 +1657,22 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     }
   }, [activeView, showInternalTools]);
 
+  const showWelcome = canSyncWorkspace && !cleanCaptureMode && onboardingProgress.welcomePending &&
+    !emailStatus?.active && !betaAlertSetup;
+  const pendingWelcomeView = useRef(false);
+  useEffect(() => {
+    if (!hasAccess || privacyViewRequested || ['idle', 'loading'].includes(workspaceSyncState)) {
+      pendingWelcomeView.current = false;
+      return;
+    }
+    // The form can render before the first workspace insert finishes.
+    if (showWelcome) pendingWelcomeView.current = true;
+    if (pendingWelcomeView.current && ['loaded', 'synced'].includes(workspaceSyncState)) {
+      pendingWelcomeView.current = false;
+      trackProductEvent('setup_viewed');
+    }
+  }, [hasAccess, showWelcome, workspaceSyncState]);
+
   useEffect(() => {
     const deliveryContext = deliveryEntryContextRef.current;
 
@@ -1664,22 +1693,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       context: { view: 'programs', source: 'delivery_deep_link' },
     });
   }, [canSyncWorkspace, cleanCaptureMode, selectedOpportunity?.id, workspaceSyncState]);
-
-  useEffect(() => {
-    if (
-      cleanCaptureMode ||
-      analyticsSessionTrackedRef.current ||
-      !canSyncWorkspace ||
-      !['loaded', 'synced'].includes(workspaceSyncState)
-    ) {
-      return;
-    }
-
-    analyticsSessionTrackedRef.current = true;
-    trackProductEvent('session_started', {
-      context: { view: activeView, source: 'beta_workspace' },
-    });
-  }, [activeView, canSyncWorkspace, cleanCaptureMode, workspaceSyncState]);
 
   useEffect(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -1740,15 +1753,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     });
     markOnboardingStep('focused');
     refreshWatches();
-    trackProductEvent('focus_saved', {
-      context: { view: 'my_focus', source: 'alert_setup' },
-    });
-    if (setup.activated) {
-      markOnboardingStep('alerted');
-      trackProductEvent('alerts_enabled', {
-        context: { view: 'my_focus', source: setup.contactMethod || 'email' },
-      });
-    }
+    if (setup.activated) markOnboardingStep('alerted');
   };
 
   const saveBetaOutcome = (outcome) => {
@@ -1758,10 +1763,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     };
 
     setBetaOutcome(nextOutcome);
-    trackProductEvent('outcome_reported', {
-      outcome,
-      context: { view: 'my_focus', source: 'beta_check_in' },
-    });
   };
 
   const saveProgramEvidenceForOpportunity = async (programId, updates) => {
@@ -1863,10 +1864,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       return currentlySaved ? currentIds.filter((savedId) => savedId !== id) : [...currentIds, id];
     });
 
-    trackProductEvent(alreadySaved ? 'program_unsaved' : 'program_saved', {
-      programId: id,
-      context: { view: 'programs', source: 'bookmark' },
-    });
   };
 
   const setOpportunityWatching = async (id, watching) => {
@@ -1906,6 +1903,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     if (canSyncWorkspace && opportunity) {
       try {
         await saveProgramWatch(getWorkerBaseUrl(activeWatchEndpoint), {
+          ...mutationTracking(id),
           eligibilityKey,
           accessCode: activeAccessCode,
           programId: id,
@@ -1929,10 +1927,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       setWatchMutationState((current) => ({ ...current, [id]: 'local' }));
     }
 
-    trackProductEvent(watching ? 'watch_started' : 'watch_stopped', {
-      programId: id,
-      context: { view: 'programs', source: 'program_detail' },
-    });
     return true;
   };
 
@@ -1973,7 +1967,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     setApplicationMutationState((current) => ({ ...current, [id]: 'saving' }));
 
     try {
-      let created = true;
       let attempt = {
         id: crypto.randomUUID(),
         programId: id,
@@ -1991,6 +1984,8 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
           getWorkerBaseUrl(activeWatchEndpoint),
           {
             accessCode: activeAccessCode,
+            ...mutationTracking(id),
+            requestId: attempt.id,
             programId: id,
             appliedAt: now,
             cycleLabel,
@@ -2005,7 +2000,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
         }
 
         attempt = response.attempt;
-        created = response.created !== false;
       }
 
       setApplicationAttempts((current) => (
@@ -2027,12 +2021,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
         };
       });
       setApplicationMutationState((current) => ({ ...current, [id]: 'saved' }));
-      if (created) {
-        trackProductEvent('application_recorded', {
-          programId: id,
-          context: { view: 'programs', source: allowDuplicate ? 'add_another_application' : 'mark_applied' },
-        });
-      }
       return true;
     } catch (error) {
       logClientIssue('application_attempt_save', error, { programId: id, view: 'programs' });
@@ -2052,7 +2040,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
         await saveApplicationOutcome(
           getWorkerBaseUrl(activeWatchEndpoint),
           attemptId,
-          { accessCode: activeAccessCode, outcome },
+          { accessCode: activeAccessCode, outcome, sessionId: analyticsSessionIdRef.current },
         );
       }
       const now = new Date().toISOString();
@@ -2062,10 +2050,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
           : attempt
       )));
       setApplicationMutationState((current) => ({ ...current, [attemptId]: 'saved' }));
-      trackProductEvent('application_outcome_updated', {
-        programId,
-        context: { view: 'programs', source: outcome },
-      });
       return true;
     } catch (error) {
       logClientIssue('application_outcome_save', error, { programId, view: 'programs' });
@@ -2179,7 +2163,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     const normalizedAccessCode = normalizeInviteCode(accessCode);
     setSignupPrefill(null);
     workspaceBase.current = null;
-    analyticsSessionTrackedRef.current = false;
     viewedProgramIdsRef.current = new Set();
     lastTrackedSearchRef.current = '';
     if (normalizedAccessCode) {
@@ -2219,7 +2202,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       // Returning to the landing page still works for the current session if local storage is unavailable.
     }
     workspaceBase.current = null;
-    analyticsSessionTrackedRef.current = false;
     viewedProgramIdsRef.current = new Set();
     lastTrackedSearchRef.current = '';
     setActiveAccessCode('');
@@ -2252,8 +2234,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     );
   }
 
-  const showWelcome = canSyncWorkspace && !cleanCaptureMode && onboardingProgress.welcomePending &&
-    !emailStatus?.active && !betaAlertSetup;
   const reviewFocus = (restoreDraft) => {
     if (restoreDraft) setAlertPrefs(current => ({ ...current, ...syncReview.conflicts }));
     acceptedAlertRevision.current = syncReview.alertRevision;
@@ -2279,12 +2259,13 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     </section>
   );
   const focusSync = {
+    sessionId: analyticsSessionIdRef.current,
     revision: syncReview ? null : alertRevision,
     workspaceRevision: workspaceBase.current?.revision,
     onConflict: () => { setRefreshWorkspace(true); refreshWatches(); },
   };
-  const finishWelcome = () => {
-    setOnboardingProgress(current => ({ ...current, welcomePending: false, dismissed: true }));
+  const finishWelcome = (browseWithoutAlerts = false) => {
+    setOnboardingProgress(current => ({ ...current, welcomePending: false, dismissed: true, browseWithoutAlerts }));
     setActiveView('monitor');
   };
   if (showWelcome || welcomeComplete) {
@@ -2301,7 +2282,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
             alertPrefs={alertPrefs} matches={alertPreviewMatches} savedOpportunities={savedOpportunities}
             watchIntentOpportunities={watchIntentOpportunities} waitlistIntent={signupPrefill}
             captureEndpoint={activeAlertEndpoint} watchEndpoint={activeWatchEndpoint} accessCode={activeAccessCode}
-            welcome={{ onSkip: finishWelcome, setAlertPrefs, onExit: returnToLanding }}
+            welcome={{ onSkip: () => finishWelcome(true), setAlertPrefs, onExit: returnToLanding }}
             onSave={setup => {
               if (!setup.activated) return;
               saveBetaAlertSetup(setup);
@@ -3374,7 +3355,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
   };
 
   useEffect(() => {
-    if (!canLoad || activeMaintainerSection !== 'insights') {
+    if (!canLoad || activeMaintainerSection !== 'insights' || betaParticipantsLoading) {
       return undefined;
     }
 
@@ -3386,14 +3367,14 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
       refreshInFlight = true;
 
       try {
-        const payload = await fetchMaintainerJson({
-          workerBaseUrl,
-          adminToken,
-          path: '/analytics/summary',
-          method: 'GET',
-        });
+        const offset = betaParticipants?.offset ?? 0;
+        const [payload, page] = await Promise.all([
+          callAdminEndpoint('/analytics/summary'),
+          callAdminEndpoint(`/analytics/participants?limit=50&offset=${offset}`),
+        ]);
         if (!disposed) {
           setBetaMetrics(payload);
+          setBetaParticipants(page);
           setLastRefreshedAt(payload.generatedAt || new Date().toISOString());
         }
       } catch (error) {
@@ -3418,7 +3399,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
-  }, [activeMaintainerSection, adminToken, canLoad, workerBaseUrl]);
+  }, [activeMaintainerSection, adminToken, canLoad, workerBaseUrl, betaParticipantsLoading, betaParticipants?.offset]);
 
   const loadParticipantPage = async (offset) => {
     setBetaParticipantsLoading(true);
@@ -4152,22 +4133,12 @@ function BetaMetricsPanel({
   const proactiveSummary = proactiveDelivery.summary ?? {};
   const proactiveValue = proactiveDelivery.studentValue ?? {};
   const proactiveEngagement = Object.fromEntries(
-    (proactiveDelivery.engagement ?? []).map((row) => [
-      `${row.deliveryFormat}:${row.action}`,
-      row,
-    ]),
+    (proactiveDelivery.engagement ?? []).filter(row => row.deliveryFormat === 'all').map(row => [row.action, row]),
   );
-  const proactiveDownstream = proactiveDelivery.downstream ?? [];
-  const proactiveDownstreamStat = (eventName) => proactiveDownstream
-    .filter((row) => row.eventName === eventName && [
-      'watched_program_alert',
-      'personalized_discovery_digest',
-      'prepare_alert',
-    ].includes(row.entrySource))
-    .reduce((total, row) => ({
-      records: total.records + Number(row.events || 0),
-      students: total.students + Number(row.students || 0),
-    }), { records: 0, students: 0 });
+  const proactiveDownstreamStat = eventName => {
+    const row = proactiveDelivery.downstream?.find(item => item.eventName === eventName && item.entrySource === 'email');
+    return { records: row?.events ?? 0, students: row?.students ?? 0 };
+  };
   const waitlistPipeline = waitlist.pipeline ?? {};
   const activation = studentValue.eligibleActivation ?? {};
   const discovery = studentValue.newToStudentDiscovery ?? {};
@@ -4180,9 +4151,9 @@ function BetaMetricsPanel({
   const relevantWindow = independent.relevantWindowReturn ?? {};
   const studentValueMetrics = [
     {
-      label: 'Eligible Activated',
-      value: formatCountOf(activation.numerator, activation.denominator),
-      detail: 'Student-reported useful decisions among relevance respondents',
+      label: 'Relevance Responses',
+      value: activation.denominator ?? 0,
+      detail: 'Workspaces with explicit relevance feedback',
     },
     {
       label: 'Found Relevant',
@@ -4215,9 +4186,11 @@ function BetaMetricsPanel({
     },
   ];
   const journeyRows = [
+    ['Viewed first login setup', funnel.setup_viewed ?? 0],
+    ['Chose Browse without alerts', funnel.browse_without_alerts ?? 0],
     ['Viewed A Program', funnel.program_viewed ?? 0],
     ['Saved A Program', funnel.program_saved ?? 0],
-    ['Enabled Alerts', funnel.alerts_enabled ?? 0],
+    ['Recorded an alert setup event', funnel.alerts_enabled ?? 0],
     ['Visited An Official Source', funnel.official_source_clicked ?? 0],
   ];
   const combinedProgramInsights = mergeProgramInsights(metrics.topPrograms, studentValue.programEvidence);
@@ -4236,347 +4209,358 @@ function BetaMetricsPanel({
 
   return (
     <section className="maintainer-panel beta-metrics-panel" aria-label="Beta product metrics">
-      <div className="maintainer-panel-heading">
-        <div>
-          <span>Beta Metrics</span>
-          <h2>What Value Is ApplyFirst Creating?</h2>
-        </div>
-        <p>
-          Current invite cohort plus the last {metrics.periodDays ?? 30} days of product evidence. Missing responses remain unknown.
-          {' '}Updated {formatDateTime(refreshedAt || metrics.generatedAt)}; refreshes every minute while open.
-        </p>
-      </div>
-      <BetaMetricSection title="Beta Intake" description="Waitlist interest reconciled with private invitations without storing raw email in analytics.">
-        <dl className="beta-evidence-grid">
-          <BetaEvidenceMetric metric={{
-            label: 'Interested',
-            value: waitlistPipeline.available ? waitlistPipeline.interested : 'N/A',
-            detail: waitlistPipeline.available
-              ? `${waitlist.total ?? 0} production waitlist submission${waitlist.total === 1 ? '' : 's'}`
-              : 'Capture database is unavailable',
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Pending Email Confirmation',
-            value: waitlist.available ? waitlist.pendingConfirmation ?? 0 : 'N/A',
-            detail: 'Excluded from demand and invitation metrics until confirmed',
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Invited From Waitlist',
-            value: waitlistPipeline.available ? waitlistPipeline.invitedFromWaitlist : 'N/A',
-            detail: `${invitations.invited ?? 0} total beta invite${invitations.invited === 1 ? '' : 's'} across all cohorts`,
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Opened Access',
-            value: waitlistPipeline.available ? waitlistPipeline.openedFromWaitlist : 'N/A',
-            detail: `${invitations.opened ?? 0} of ${invitations.invited ?? 0} total invited students opened a workspace`,
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Still Waiting',
-            value: waitlistPipeline.available ? waitlistPipeline.stillWaiting : 'N/A',
-            detail: 'Interested students without a sent or active invitation',
-          }} />
-        </dl>
-      </BetaMetricSection>
-      <BetaMetricSection title="Invitation Outreach" description="Each address counts separately. A join counts toward the last recorded email before workspace creation. Alerts, saves and Watches reflect current activity.">
-        <InvitationOutreach rows={metrics.outreach} />
-      </BetaMetricSection>
-      <BetaMetricSection title="Student Value" description="Useful decisions and observable next steps, not setup completion.">
-        <dl className="beta-evidence-grid">
-          {studentValueMetrics.map((metric) => <BetaEvidenceMetric metric={metric} key={metric.label} />)}
-        </dl>
-        <CohortOutcomeList rows={studentValue.testerSegments} />
-      </BetaMetricSection>
-      <BetaMetricSection
-        title="Proactive Delivery"
-        description="Observed delivery journeys. Entry source is context, not proof that an email caused the action."
-      >
-        <dl className="beta-evidence-grid">
-          <BetaEvidenceMetric metric={{
-            label: 'Delivery Success',
-            value: formatCountOf(proactiveSummary.sent ?? 0, proactiveSummary.attemptedDeliveries ?? 0),
-            detail: `${proactiveSummary.reachedRecipients ?? 0} distinct recipients reached · ${proactiveSummary.failed ?? 0} failed · ${proactiveSummary.unsubscribedRecipients ?? 0} unsubscribed`,
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Evaluated / Matched',
-            value: formatCountOf(
-              proactiveSummary.eligibleRecipientEvaluations ?? 0,
-              proactiveSummary.consideredRecipientEvaluations ?? 0,
-            ),
-            detail: `${proactiveSummary.noMatch ?? 0} no strong match · ${proactiveSummary.duplicateSuppressed ?? 0} duplicate sends blocked; run-level evaluations may repeat recipients`,
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Immediate / Digest',
-            value: `${proactiveSummary.immediate ?? 0} / ${proactiveSummary.digest ?? 0}`,
-            detail: 'Attempted fresh opening alerts versus personalized batches',
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Official-Source Clicks',
-            value: (proactiveEngagement['immediate:source_clicked']?.events ?? 0) +
-              (proactiveEngagement['digest:source_clicked']?.events ?? 0),
-            detail: `${(proactiveEngagement['immediate:source_clicked']?.recipients ?? 0) + (proactiveEngagement['digest:source_clicked']?.recipients ?? 0)} recipient records`,
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Program Opens',
-            value: (proactiveEngagement['immediate:program_opened']?.events ?? 0) +
-              (proactiveEngagement['digest:program_opened']?.events ?? 0),
-            detail: 'ApplyFirst detail views opened from a delivery link',
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Relevant After Delivery',
-            value: formatCountOf(
-              proactiveValue.relevantProgramItems ?? 0,
-              proactiveValue.deliveredProgramItems ?? 0,
-            ),
-            detail: 'Explicit this-cycle or future-cycle judgments only',
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'New Relevant Discovery',
-            value: formatCountOf(
-              proactiveValue.newRelevantProgramItems ?? 0,
-              proactiveValue.awarenessAnsweredItems ?? 0,
-            ),
-            detail: 'Relevant programs explicitly reported as new to the student',
-          }} />
-        </dl>
-        <div className="beta-metric-columns">
-          <MetricBreakdownList
-            title="One-Tap Feedback"
-            rows={['useful', 'not_relevant', 'already_knew', 'inaccurate'].map((action) => ({
-              label: formatDisplayLabel(action),
-              students: (proactiveEngagement[`immediate:${action}`]?.recipients ?? 0) +
-                (proactiveEngagement[`digest:${action}`]?.recipients ?? 0),
-              records: (proactiveEngagement[`immediate:${action}`]?.events ?? 0) +
-                (proactiveEngagement[`digest:${action}`]?.events ?? 0),
-            }))}
-            emptyLabel="No proactive-delivery feedback yet."
-          />
-          <MetricBreakdownList
-            title="Observed Next Actions"
-            rows={[
-              { label: 'Saved', ...proactiveDownstreamStat('program_saved') },
-              { label: 'Watched', ...proactiveDownstreamStat('watch_started') },
-              { label: 'Official Source', ...proactiveDownstreamStat('official_source_clicked') },
-              { label: 'Application Attempt', ...proactiveDownstreamStat('application_recorded') },
-            ]}
-            emptyLabel="No downstream delivery-context actions yet."
-          />
-        </div>
-      </BetaMetricSection>
-      <BetaMetricSection
-        title="Program Lifecycle"
-        description="Relevance judgments, application events, and active watches are counted independently."
-      >
-        <dl className="beta-compact-metrics">
-          <BetaEvidenceMetric metric={{
-            label: 'Explicit Relevance',
-            value: explicitRelevancePairs,
-            detail: 'Student-program judgments; inferred application relevance excluded',
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Application Attempts',
-            value: applicationAttemptCount,
-            detail: `${lifecycleApplications.repeatProgramPairs ?? 0} repeat-cycle program pair${lifecycleApplications.repeatProgramPairs === 1 ? '' : 's'}`,
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Active Watches',
-            value: lifecycleWatches.programPairs ?? 0,
-            detail: `${lifecycleWatches.students ?? 0} student${lifecycleWatches.students === 1 ? '' : 's'} opted in`,
-          }} />
-        </dl>
-        <div className="beta-metric-columns">
-          <MetricBreakdownList title="Relevance" rows={relevanceBreakdown} emptyLabel="No explicit relevance responses yet." />
-          <MetricBreakdownList title="Application Outcomes" rows={applicationOutcomeBreakdown} emptyLabel="No application attempts yet." />
-        </div>
-        <dl className="beta-compact-metrics">
-          <BetaEvidenceMetric metric={{
-            label: 'Applied + Watching',
-            value: lifecyclePersistence.appliedAndWatching ?? 0,
-            detail: 'Student-program pairs still monitored after an application',
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Not Selected + Watching',
-            value: lifecyclePersistence.notSelectedAndWatching ?? 0,
-            detail: 'Non-selection did not end monitoring',
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Future Cycle + Watching',
-            value: lifecyclePersistence.futureCycleAndWatching ?? 0,
-            detail: 'Explicit future-cycle fit with an active watch',
-          }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Named-Cycle Reapplications',
-            value: lifecycleApplications.namedCycleReapplicationPairs ?? 0,
-            detail: 'Pairs with attempts recorded in more than one named cycle',
-          }} />
-        </dl>
-      </BetaMetricSection>
-
-      <div className="beta-metric-columns">
-        <BetaMetricSection title="Independent Usability" description="Whether students can get value without high-touch coaching.">
-          <dl className="beta-compact-metrics">
-            <BetaEvidenceMetric metric={{
-              label: 'First Useful Decision',
-              value: independent.timeToFirstUsefulDecision?.status === 'available'
-                ? `${independent.timeToFirstUsefulDecision.median}h median`
-                : 'N/A',
-              detail: independent.timeToFirstUsefulDecision?.status === 'available'
-                ? `${independent.timeToFirstUsefulDecision.count} students · ${independent.timeToFirstUsefulDecision.min}-${independent.timeToFirstUsefulDecision.max}h range`
-                : 'No eligible decisions yet',
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Relevant-Window Return',
-              value: relevantWindow.status === 'available'
-                ? formatCountOf(relevantWindow.returnedStudents, relevantWindow.eligibleStudents)
-                : 'N/A',
-              detail: relevantWindow.status === 'available'
-                ? `${relevantWindow.eligibleAlerts} mature alerts · ${relevantWindow.immatureAlerts} still observing`
-                : 'No mature relevant alert window',
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Setup Completed',
-              value: independent.setupCompleted30Days ?? 0,
-              detail: 'Secondary onboarding diagnostic',
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Ordinary Return',
-              value: independent.ordinaryReturn30Days ?? 0,
-              detail: 'Secondary engagement diagnostic',
-            }} />
-          </dl>
-          <MetricBreakdownList title="Support Used" rows={studentValue.supportLevels} emptyLabel="No support context recorded yet." />
-        </BetaMetricSection>
-
-        <BetaMetricSection title="Trust & Reliability" description="Whether students can depend on source data and alerts.">
-          <dl className="beta-compact-metrics">
-            <BetaEvidenceMetric metric={{
-              label: 'Fresh Sources',
-              value: formatCountOf(sourceFreshness.numerator, sourceFreshness.denominator),
-              detail: `${sourceFreshness.due ?? 0} active or warmup sources due`,
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Audited Accuracy',
-              value: accuracy.denominator ? formatCountOf(accuracy.numerator, accuracy.denominator) : 'N/A',
-              detail: `${accuracy.auditedRecords ?? 0} audited records`,
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Confirmed Alert Accuracy',
-              value: accuracy.byField?.alertCorrect?.denominator
-                ? formatCountOf(accuracy.byField.alertCorrect.numerator, accuracy.byField.alertCorrect.denominator)
-                : 'N/A',
-              detail: 'Maintainer-confirmed alert audits',
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Known Openings Detected',
-              value: knownOpenings.denominator ? formatCountOf(knownOpenings.numerator, knownOpenings.denominator) : 'N/A',
-              detail: 'Maintainer-audited known openings',
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Incorrect Alert Reports',
-              value: engagement.inaccurate?.events ?? 0,
-              detail: `${engagement.inaccurate?.participants ?? 0} watcher${engagement.inaccurate?.participants === 1 ? '' : 's'} · ${reliability.deliveries?.sent ?? 0} sent deliveries`,
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Detection To Alert',
-              value: reliability.notificationLatency?.all?.status === 'available'
-                ? `${reliability.notificationLatency.all.median}h median`
-                : 'N/A',
-              detail: `${formatLatencyPath(reliability.notificationLatency?.automatic, 'auto')} · ${formatLatencyPath(reliability.notificationLatency?.manual, 'manual')}`,
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Correction Time',
-              value: reliability.correctionTime?.status === 'available'
-                ? `${reliability.correctionTime.median}h median`
-                : 'N/A',
-              detail: `${reliability.corrections?.resolved ?? 0} of ${reliability.corrections?.recorded ?? 0} correction records resolved`,
-            }} />
-            <BetaEvidenceMetric metric={{
-              label: 'Delivery Failures',
-              value: reliability.deliveries?.failed ?? 0,
-              detail: `${reliability.deliveries?.total ?? 0} delivery attempts`,
-            }} />
-          </dl>
-        </BetaMetricSection>
-      </div>
-
-      <BetaMetricSection title="Operational Burden" description="Human work required to keep the beta accurate and useful.">
-        <dl className="beta-operations-strip">
-          <BetaEvidenceMetric metric={{ label: 'Programs Monitored', value: operations.monitoredPrograms ?? 0, detail: 'Enabled official sources' }} />
-          <BetaEvidenceMetric metric={{ label: 'Active Alert Profiles', value: operations.activeAlertProfiles ?? 0, detail: 'Distinct active My Focus email setups' }} />
-          <BetaEvidenceMetric metric={{ label: 'Explicit Watches', value: operations.explicitWatchPairs ?? 0, detail: `${operations.explicitWatchers ?? 0} students · ${operations.explicitlyWatchedPrograms ?? 0} programs` }} />
-          <BetaEvidenceMetric metric={{ label: 'Manual Alert Review', value: formatCountOf(reliability.alertCandidates?.manualReview, reliability.alertCandidates?.total), detail: `${reliability.alertCandidates?.automatic ?? 0} automatic · ${reliability.alertCandidates?.total ?? 0} total` }} />
-          <BetaEvidenceMetric metric={{ label: 'Failed Checks', value: reliability.failedChecks ?? 0, detail: 'Sources requiring intervention' }} />
-          <BetaEvidenceMetric metric={{ label: 'URL Review Queue', value: reliability.pendingDiscoveryReview ?? 0, detail: 'Discovery candidates awaiting review' }} />
-          <BetaEvidenceMetric metric={{
-            label: 'Human Time / 7d',
-            value: operations.time7Days?.status === 'available' ? formatMinutes(operations.time7Days.total) : 'N/A',
-            detail: operations.time7Days?.status === 'available'
-              ? `${operations.time7Days.entryCount} manually logged entr${operations.time7Days.entryCount === 1 ? 'y' : 'ies'}`
-              : 'No time entries logged for this period',
-          }} />
-        </dl>
-      </BetaMetricSection>
-
-      {combinedProgramInsights.length ? (
-        <BetaMetricSection title="Program Insights" description="Behavior and student-reported value by program.">
-          <div className="beta-program-insights">
-            {combinedProgramInsights.slice(0, 8).map((program) => (
-              <article key={program.programId}>
-                <strong>{getBetaMetricProgramName(program.programId)}</strong>
-                <span>{program.uniqueViewers ?? program.views ?? 0} views · {program.saves ?? 0} saves · {program.sourceClicks ?? 0} source visits</span>
-                <span>{program.relevantStudents ?? 0} relevant · {program.newDiscoveryStudents ?? 0} new discoveries · {program.externalActionStudents ?? 0} external actions · {program.submissions ?? 0} submitted</span>
-              </article>
-            ))}
+      <BetaOverview overview={metrics.overview} updated={formatDateTime(refreshedAt || metrics.generatedAt)}
+        waiting={waitlistPipeline.available ? waitlistPipeline.stillWaiting : null} />
+      <BetaEngagement engagement={metrics.engagement} studentValue={studentValue} />
+      <MetricExplorer>
+        <section aria-label="Outreach">
+          <BetaMetricSection title="Invitation outreach" description="Joins are credited to the last email before signup. Alerts, saves and Watches show current activity.">
+            <InvitationOutreach rows={metrics.outreach} />
+          </BetaMetricSection>
+          <BetaMetricSection title="Beta Intake" description="Waitlist interest reconciled with private invitations without storing raw email in analytics.">
+            <dl className="beta-evidence-grid">
+              <BetaEvidenceMetric metric={{
+                label: 'Interested',
+                value: waitlistPipeline.available ? waitlistPipeline.interested : 'N/A',
+                detail: waitlistPipeline.available
+                  ? `${waitlist.total ?? 0} waitlist submission${waitlist.total === 1 ? '' : 's'}`
+                  : 'Capture database is unavailable',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Pending Email Confirmation',
+                value: waitlist.available ? waitlist.pendingConfirmation ?? 0 : 'N/A',
+                detail: 'Excluded from demand and invitation metrics until confirmed',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Invited From Waitlist',
+                value: waitlistPipeline.available ? waitlistPipeline.invitedFromWaitlist : 'N/A',
+                detail: `${invitations.invited ?? 0} total beta invite${invitations.invited === 1 ? '' : 's'} across all cohorts`,
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Joined From Waitlist',
+                value: waitlistPipeline.available ? waitlistPipeline.openedFromWaitlist : 'N/A',
+                detail: `${invitations.opened ?? 0} of ${invitations.invited ?? 0} invited addresses joined across all cohorts`,
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Still Waiting',
+                value: waitlistPipeline.available ? waitlistPipeline.stillWaiting : 'N/A',
+                detail: 'Interested students without a sent or active invitation',
+              }} />
+            </dl>
+          </BetaMetricSection>
+          <BetaMetricSection title="Email & Watch Status" description="Current student workspaces. A Watch records interest. Email also requires an active subscription and an eligible program update.">
+            <dl className="beta-evidence-grid">
+              <BetaEvidenceMetric metric={{
+                label: 'Joined',
+                value: metrics.workspaces?.total ?? 'N/A',
+                detail: 'Student workspaces across all cohorts',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Email active',
+                value: formatCountOf(operations.activeAlertProfiles, metrics.workspaces?.total),
+                detail: 'Current email consent and subscription',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Watching programs',
+                value: operations.explicitWatchers ?? 'N/A',
+                detail: `${operations.explicitWatchPairs ?? 0} current Watches`,
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Watching without email',
+                value: formatCountOf(operations.watchersWithoutEmail, operations.explicitWatchers),
+                detail: `${operations.watchesWithoutEmail ?? 0} Watches without active email`,
+              }} />
+            </dl>
+          </BetaMetricSection>
+        </section>
+        <section aria-label="Programs">
+          <ProgramRanking programs={combinedProgramInsights} nameFor={getBetaMetricProgramName} />
+          <BetaMetricSection
+            title="Program Lifecycle"
+            description="Relevance judgments, application events, and active watches are counted independently."
+          >
+            <dl className="beta-compact-metrics">
+              <BetaEvidenceMetric metric={{
+                label: 'Explicit Relevance',
+                value: explicitRelevancePairs,
+                detail: 'Student-program judgments; inferred application relevance excluded',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Application Attempts',
+                value: applicationAttemptCount,
+                detail: `${lifecycleApplications.repeatProgramPairs ?? 0} repeat-cycle program pair${lifecycleApplications.repeatProgramPairs === 1 ? '' : 's'}`,
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Current Watches',
+                value: lifecycleWatches.programPairs ?? 0,
+                detail: `${lifecycleWatches.students ?? 0} student${lifecycleWatches.students === 1 ? '' : 's'} watching`,
+              }} />
+            </dl>
+            <div className="beta-metric-columns">
+              <MetricBreakdownList title="Relevance" rows={relevanceBreakdown} emptyLabel="No explicit relevance responses yet." />
+              <MetricBreakdownList title="Application Outcomes" rows={applicationOutcomeBreakdown} emptyLabel="No application attempts yet." />
+            </div>
+            <dl className="beta-compact-metrics">
+              <BetaEvidenceMetric metric={{
+                label: 'Applied + Watching',
+                value: lifecyclePersistence.appliedAndWatching ?? 0,
+                detail: 'Student-program pairs still monitored after an application',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Not Selected + Watching',
+                value: lifecyclePersistence.notSelectedAndWatching ?? 0,
+                detail: 'Non-selection did not end monitoring',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Future Cycle + Watching',
+                value: lifecyclePersistence.futureCycleAndWatching ?? 0,
+                detail: 'Explicit future-cycle fit with an active watch',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Named-Cycle Reapplications',
+                value: lifecycleApplications.namedCycleReapplicationPairs ?? 0,
+                detail: 'Pairs with attempts recorded in more than one named cycle',
+              }} />
+            </dl>
+          </BetaMetricSection>
+        </section>
+        <section aria-label="Outcomes & delivery">
+          <h3 className="bo-history">Product evidence · Last {metrics.periodDays ?? 30} days</h3>
+          <BetaMetricSection title="Student Value" description="Useful decisions and observable next steps. Missing responses remain unknown.">
+            <dl className="beta-evidence-grid">
+              {studentValueMetrics.map((metric) => <BetaEvidenceMetric metric={metric} key={metric.label} />)}
+            </dl>
+            <CohortOutcomeList rows={studentValue.testerSegments} />
+          </BetaMetricSection>
+          <BetaMetricSection
+            title="Proactive Delivery"
+            description="Observed delivery journeys. Entry source is context, not proof that an email caused the action."
+          >
+            <dl className="beta-evidence-grid">
+              <BetaEvidenceMetric metric={{
+                label: 'Sent / Attempted',
+                value: formatCountOf(proactiveSummary.sent ?? 0, proactiveSummary.attemptedDeliveries ?? 0),
+                detail: `Sent to ${proactiveSummary.reachedRecipients ?? 0} student workspaces · ${proactiveSummary.failed ?? 0} failed · ${proactiveSummary.skipped ?? 0} skipped · ${proactiveSummary.unsubscribedRecipients ?? 0} unsubscribed`,
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Matched / Evaluated',
+                value: formatCountOf(
+                  proactiveSummary.eligibleRecipientEvaluations ?? 0,
+                  proactiveSummary.consideredRecipientEvaluations ?? 0,
+                ),
+                detail: `${proactiveSummary.noMatch ?? 0} no strong match · ${proactiveSummary.duplicateSuppressed ?? 0} duplicate sends blocked; all runs, including repeat evaluations`,
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Immediate / Digest',
+                value: `${proactiveSummary.immediate ?? 0} / ${proactiveSummary.digest ?? 0}`,
+                detail: 'Sent messages by format',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Official-Source Clicks',
+                value: proactiveEngagement.source_clicked?.events ?? 0,
+                detail: `${proactiveEngagement.source_clicked?.recipients ?? 0} distinct student workspaces`,
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Program Opens',
+                value: proactiveEngagement.program_opened?.events ?? 0,
+                detail: 'ApplyFirst detail views opened from a delivery link',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Relevant After Delivery',
+                value: formatCountOf(
+                  proactiveValue.relevantProgramItems ?? 0,
+                  proactiveValue.deliveredProgramItems ?? 0,
+                ),
+                detail: 'Explicit this-cycle or future-cycle judgments only',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'New Relevant Discovery',
+                value: formatCountOf(
+                  proactiveValue.newRelevantProgramItems ?? 0,
+                  proactiveValue.awarenessAnsweredItems ?? 0,
+                ),
+                detail: 'Relevant programs explicitly reported as new to the student',
+              }} />
+            </dl>
+            <div className="beta-metric-columns">
+              <MetricBreakdownList
+                title="One-Tap Feedback"
+                rows={['useful', 'not_relevant', 'already_knew', 'inaccurate'].map((action) => ({
+                  label: formatDisplayLabel(action),
+                  students: proactiveEngagement[action]?.recipients ?? 0,
+                  records: proactiveEngagement[action]?.events ?? 0,
+                }))}
+                emptyLabel="No proactive-delivery feedback yet."
+              />
+              <MetricBreakdownList
+                title="Observed Next Actions"
+                rows={[
+                  { label: 'Saved', ...proactiveDownstreamStat('program_saved') },
+                  { label: 'Watched', ...proactiveDownstreamStat('watch_started') },
+                  { label: 'Official Source', ...proactiveDownstreamStat('official_source_clicked') },
+                  { label: 'Application Attempt', ...proactiveDownstreamStat('application_recorded') },
+                ]}
+                emptyLabel="No downstream delivery-context actions yet."
+              />
+            </div>
+          </BetaMetricSection>
+        </section>
+        <section aria-label="Operations">
+          <MonitoringOverview reliability={reliability} />
+          <details className="beta-metrics-details">
+            <summary>Audit coverage, accuracy and timing</summary>
+            <BetaMetricSection title="Trust & Reliability" description="Whether students can depend on source data and alerts.">
+              <dl className="beta-compact-metrics">
+                <BetaEvidenceMetric metric={{
+                  label: 'Fresh Sources',
+                  value: formatCountOf(sourceFreshness.numerator, sourceFreshness.denominator),
+                  detail: `${sourceFreshness.due ?? 0} active or warmup sources due`,
+                }} />
+                <BetaEvidenceMetric metric={{
+                  label: 'Audited Accuracy',
+                  value: accuracy.denominator ? formatCountOf(accuracy.numerator, accuracy.denominator) : 'N/A',
+                  detail: `${accuracy.auditedRecords ?? 0} audited records`,
+                }} />
+                <BetaEvidenceMetric metric={{
+                  label: 'Confirmed Alert Accuracy',
+                  value: accuracy.byField?.alertCorrect?.denominator
+                    ? formatCountOf(accuracy.byField.alertCorrect.numerator, accuracy.byField.alertCorrect.denominator)
+                    : 'N/A',
+                  detail: 'Maintainer-confirmed alert audits',
+                }} />
+                <BetaEvidenceMetric metric={{
+                  label: 'Known Openings Detected',
+                  value: knownOpenings.denominator ? formatCountOf(knownOpenings.numerator, knownOpenings.denominator) : 'N/A',
+                  detail: 'Maintainer-audited known openings',
+                }} />
+                <BetaEvidenceMetric metric={{
+                  label: 'Incorrect Alert Reports',
+                  value: engagement.inaccurate?.events ?? 0,
+                  detail: `${engagement.inaccurate?.participants ?? 0} watcher${engagement.inaccurate?.participants === 1 ? '' : 's'} · ${reliability.deliveries?.sent ?? 0} sent deliveries`,
+                }} />
+                <BetaEvidenceMetric metric={{
+                  label: 'Detection To Alert',
+                  value: reliability.notificationLatency?.all?.status === 'available'
+                    ? `${reliability.notificationLatency.all.median}h median`
+                    : 'N/A',
+                  detail: `${formatLatencyPath(reliability.notificationLatency?.automatic, 'auto')} · ${formatLatencyPath(reliability.notificationLatency?.manual, 'manual')}`,
+                }} />
+                <BetaEvidenceMetric metric={{
+                  label: 'Correction Time',
+                  value: reliability.correctionTime?.status === 'available'
+                    ? `${reliability.correctionTime.median}h median`
+                    : 'N/A',
+                  detail: `${reliability.corrections?.resolved ?? 0} of ${reliability.corrections?.recorded ?? 0} correction records resolved`,
+                }} />
+                <BetaEvidenceMetric metric={{
+                  label: 'Delivery Failures',
+                  value: reliability.deliveries?.failed ?? 0,
+                  detail: `${reliability.deliveries?.total ?? 0} delivery attempts`,
+                }} />
+              </dl>
+            </BetaMetricSection>
+          </details>
+          <BetaMetricSection title="Monitoring workload" description="Current coverage, review volume and time spent maintaining the beta.">
+            <dl className="beta-operations-strip">
+              <BetaEvidenceMetric metric={{ label: 'Enabled sources', value: operations.monitoredPrograms ?? 0, detail: 'Official pages monitored' }} />
+              <BetaEvidenceMetric metric={{ label: 'Excluded Email Records', value: (operations.internalEmailProfiles ?? 0) + (operations.unlinkedEmailRequests ?? 0), detail: `${operations.internalEmailProfiles ?? 0} internal profiles · ${operations.unlinkedEmailRequests ?? 0} unlinked requests` }} />
+              <BetaEvidenceMetric metric={{ label: 'Explicit Watches', value: operations.explicitWatchPairs ?? 0, detail: `${operations.explicitWatchers ?? 0} student${operations.explicitWatchers === 1 ? '' : 's'} · ${operations.explicitlyWatchedPrograms ?? 0} program${operations.explicitlyWatchedPrograms === 1 ? '' : 's'}` }} />
+              <BetaEvidenceMetric metric={{ label: 'Manual Alert Review', value: formatCountOf(reliability.alertCandidates?.manualReview, reliability.alertCandidates?.total), detail: `${reliability.alertCandidates?.automatic ?? 0} automatic · ${reliability.alertCandidates?.total ?? 0} total` }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Human Time / 7d',
+                value: operations.time7Days?.status === 'available' ? formatMinutes(operations.time7Days.total) : 'N/A',
+                detail: operations.time7Days?.status === 'available'
+                  ? `${operations.time7Days.entryCount} manually logged entr${operations.time7Days.entryCount === 1 ? 'y' : 'ies'}`
+                  : 'No time entries logged for this period',
+              }} />
+            </dl>
+          </BetaMetricSection>
+          <BetaEvidenceEntryForms onRecordAudit={onRecordAudit} onRecordTime={onRecordTime} />
+        </section>
+        <section aria-label="Diagnostics">
+          <h3 className="bo-history">Product diagnostics · Last {metrics.periodDays ?? 30} days</h3>
+          <div className="beta-metrics-detail-grid">
+            <section>
+              <h3>Student Journey</h3>
+              {journeyRows.map(([label, value]) => (
+                <p key={label}><strong>{value}</strong><span>{label}</span>
+                  <MetricBar value={value} max={Math.max(...journeyRows.map(row => row[1]))} />
+                </p>
+              ))}
+            </section>
+            <section>
+              <h3>Secondary Signals</h3>
+              <dl>
+                <div><dt>Started Watching</dt><dd>{funnel.watch_started ?? 0}</dd></div>
+                <div><dt>Saved Focus</dt><dd>{funnel.focus_saved ?? 0}</dd></div>
+                <div><dt>Submitted An Update</dt><dd>{funnel.contribution_submitted ?? 0}</dd></div>
+                <div><dt>Alert Marked Useful</dt><dd>{engagement.useful?.events ?? 0}</dd></div>
+                <div><dt>Historical: Applied Earlier</dt><dd>{outcomes.applied_earlier ?? 0}</dd></div>
+                <div><dt>Waitlist Demand</dt><dd>{metrics.waitlist?.uniqueEmails ?? '-'}</dd></div>
+                <div><dt>Pending Confirmation</dt><dd>{metrics.waitlist?.pendingConfirmation ?? '-'}</dd></div>
+              </dl>
+            </section>
+            <section>
+              <h3>Data Freshness</h3>
+              <dl>
+                <div><dt>Product Activity</dt><dd>{metricFreshness.latestProductActivityAt ? formatDateTime(metricFreshness.latestProductActivityAt) : 'No data'}</dd></div>
+                <div><dt>Source Check</dt><dd>{metricFreshness.latestSourceCheckAt ? formatDateTime(metricFreshness.latestSourceCheckAt) : 'No data'}</dd></div>
+                <div><dt>Proactive Delivery</dt><dd>{metricFreshness.latestProactiveDeliveryAt ? formatDateTime(metricFreshness.latestProactiveDeliveryAt) : 'No data'}</dd></div>
+                <div><dt>Waitlist Signup</dt><dd>{metricFreshness.latestWaitlistSignupAt ? formatDateTime(metricFreshness.latestWaitlistSignupAt) : 'No data'}</dd></div>
+              </dl>
+            </section>
           </div>
-        </BetaMetricSection>
-      ) : null}
-
-      <details className="beta-metrics-details">
-        <summary>Product Diagnostics</summary>
-        <div className="beta-metrics-detail-grid">
-          <section>
-            <h3>Student Journey</h3>
-            {journeyRows.map(([label, value]) => (
-              <p key={label}><strong>{value}</strong><span>{label}</span></p>
-            ))}
-          </section>
-          <section>
-            <h3>Secondary Signals</h3>
-            <dl>
-              <div><dt>Started Watching</dt><dd>{funnel.watch_started ?? 0}</dd></div>
-              <div><dt>Saved Focus</dt><dd>{funnel.focus_saved ?? 0}</dd></div>
-              <div><dt>Submitted An Update</dt><dd>{funnel.contribution_submitted ?? 0}</dd></div>
-              <div><dt>Alert Marked Useful</dt><dd>{engagement.useful?.events ?? 0}</dd></div>
-              <div><dt>Historical: Applied Earlier</dt><dd>{outcomes.applied_earlier ?? 0}</dd></div>
-              <div><dt>Waitlist Demand</dt><dd>{metrics.waitlist?.uniqueEmails ?? '-'}</dd></div>
-              <div><dt>Pending Confirmation</dt><dd>{metrics.waitlist?.pendingConfirmation ?? '-'}</dd></div>
+          <BetaSegmentationDetails
+            studentSegments={studentValue.segments}
+            opportunityCategories={studentValue.opportunityCategories}
+            waitlistSegments={metrics.waitlist?.segments}
+          />
+          <BetaMetricSection title="Independent Usability" description="Whether students can get value without high-touch coaching.">
+            <dl className="beta-compact-metrics">
+              <BetaEvidenceMetric metric={{
+                label: 'First Useful Decision',
+                value: independent.timeToFirstUsefulDecision?.status === 'available'
+                  ? `${independent.timeToFirstUsefulDecision.median}h median`
+                  : 'N/A',
+                detail: independent.timeToFirstUsefulDecision?.status === 'available'
+                  ? `${independent.timeToFirstUsefulDecision.count} students · ${independent.timeToFirstUsefulDecision.min}-${independent.timeToFirstUsefulDecision.max}h range`
+                  : 'No eligible decisions yet',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Relevant-Window Return',
+                value: relevantWindow.status === 'available'
+                  ? formatCountOf(relevantWindow.returnedStudents, relevantWindow.eligibleStudents)
+                  : 'N/A',
+                detail: relevantWindow.status === 'available'
+                  ? `${relevantWindow.eligibleAlerts} mature alerts · ${relevantWindow.immatureAlerts} still observing`
+                  : 'No mature relevant alert window',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Save, Focus & Alert Events',
+                value: metrics.workspaces?.savedFocusAndAlertEvents30Days ?? 'N/A',
+                detail: 'Workspaces recording all three actions in 30 days',
+              }} />
+              <BetaEvidenceMetric metric={{
+                label: 'Activity on multiple days',
+                value: independent.ordinaryReturn30Days ?? 0,
+                detail: 'Workspaces with events on at least two UTC dates',
+              }} />
             </dl>
-          </section>
-          <section>
-            <h3>Data Freshness</h3>
-            <dl>
-              <div><dt>Product Activity</dt><dd>{metricFreshness.latestProductActivityAt ? formatDateTime(metricFreshness.latestProductActivityAt) : 'No data'}</dd></div>
-              <div><dt>Source Check</dt><dd>{metricFreshness.latestSourceCheckAt ? formatDateTime(metricFreshness.latestSourceCheckAt) : 'No data'}</dd></div>
-              <div><dt>Proactive Delivery</dt><dd>{metricFreshness.latestProactiveDeliveryAt ? formatDateTime(metricFreshness.latestProactiveDeliveryAt) : 'No data'}</dd></div>
-              <div><dt>Waitlist Signup</dt><dd>{metricFreshness.latestWaitlistSignupAt ? formatDateTime(metricFreshness.latestWaitlistSignupAt) : 'No data'}</dd></div>
-            </dl>
-          </section>
-        </div>
-        <BetaSegmentationDetails
-          studentSegments={studentValue.segments}
-          opportunityCategories={studentValue.opportunityCategories}
-          waitlistSegments={metrics.waitlist?.segments}
-        />
-      </details>
-      <MetricBreakdownList title="Friction Categories" rows={studentValue.frictionCategories} emptyLabel="No friction has been categorized yet." />
-      <BetaEvidenceEntryForms onRecordAudit={onRecordAudit} onRecordTime={onRecordTime} />
-      {participants && (participants.total ?? participants.participants?.length ?? 0) > 0 ? (
-        <BetaParticipantActivityPanel
-          payload={participants}
-          loading={participantsLoading}
-          onPageChange={onParticipantPageChange}
-          onSegmentChange={onParticipantSegmentChange}
-        />
-      ) : null}
+            <MetricBreakdownList title="Support Used" rows={studentValue.supportLevels} emptyLabel="No support context recorded yet." />
+          </BetaMetricSection>
+          <MetricBreakdownList title="Friction Categories" rows={studentValue.frictionCategories} emptyLabel="No friction has been categorized yet." />
+        </section>
+        <section aria-label="Participants">
+          {participants && (participants.total ?? participants.participants?.length ?? 0) > 0 ? (
+            <BetaParticipantActivityPanel
+              payload={participants}
+              loading={participantsLoading}
+              onPageChange={onParticipantPageChange}
+              onSegmentChange={onParticipantSegmentChange}
+            />
+          ) : <p>{participantsLoading ? 'Loading participants…' : participants ? 'No workspaces yet.' : 'Participant data unavailable.'}</p>}
+        </section>
+      </MetricExplorer>
     </section>
   );
 }
@@ -4606,6 +4590,7 @@ function BetaEvidenceMetric({ metric }) {
 }
 
 function MetricBreakdownList({ title, rows = [], emptyLabel }) {
+  const peak = Math.max(0, ...rows.map(row => row.students));
   return (
     <section className="beta-breakdown-list">
       <h4>{title}</h4>
@@ -4613,6 +4598,7 @@ function MetricBreakdownList({ title, rows = [], emptyLabel }) {
         <p key={row.label}>
           <span>{formatDisplayLabel(row.label)}</span>
           <strong>{row.students} student{row.students === 1 ? '' : 's'} · {row.records} record{row.records === 1 ? '' : 's'}</strong>
+          <MetricBar value={row.students} max={peak} />
         </p>
       )) : <p>{emptyLabel}</p>}
     </section>
@@ -4630,7 +4616,7 @@ function CohortOutcomeList({ rows = [] }) {
           <article key={row.testerSegment}>
             <strong>{testerSegmentOptions.find((option) => option.value === row.testerSegment)?.label ?? formatDisplayLabel(row.testerSegment)}</strong>
             <span>{row.students} student{row.students === 1 ? '' : 's'}</span>
-            <p>{row.eligibleActivated} activated · {row.foundRelevant} found relevant · {row.newDiscoveryStudents} new discovery · {row.externalActionStudents} external action</p>
+            <p>{row.eligibleActivated} recorded a decision · {row.foundRelevant} found relevant · {row.newDiscoveryStudents} new discovery · {row.externalActionStudents} external action</p>
           </article>
         ))}
       </div>
@@ -4648,8 +4634,8 @@ function BetaSegmentationDetails({ studentSegments = [], opportunityCategories =
     value: `${row.relevantStudents} relevant · ${row.externalActionStudents} external action`,
   }));
   const waitlistRows = [
-    ...(waitlistSegments?.classYears ?? []).slice(0, 4).map((row) => ({ label: row.label, value: `${row.students} signup${row.students === 1 ? '' : 's'}` })),
-    ...(waitlistSegments?.interests ?? []).slice(0, 4).map((row) => ({ label: row.label, value: `${row.students} signup${row.students === 1 ? '' : 's'}` })),
+    ...(waitlistSegments?.classYears ?? []).map(row => ({ label: `Year · ${row.label}`, value: row.students })),
+    ...(waitlistSegments?.interests ?? []).map(row => ({ label: `Interest · ${row.label}`, value: row.students })),
   ];
 
   return (
@@ -4828,7 +4814,7 @@ function BetaEvidenceEntryForms({ onRecordAudit, onRecordTime }) {
           ) : null}
           <label><span>Evidence URL</span><input type="url" value={auditDraft.evidenceUrl} onChange={(event) => updateAudit('evidenceUrl', event.target.value)} /></label>
           <label><span>Short Note</span><textarea value={auditDraft.evidenceNote} onChange={(event) => updateAudit('evidenceNote', event.target.value)} /></label>
-          <button type="submit" disabled={auditState === 'saving'}>{auditState === 'saving' ? 'Saving...' : 'Save Audit'}</button>
+          <button type="submit" disabled={!onRecordAudit || auditState === 'saving'}>{auditState === 'saving' ? 'Saving...' : 'Save Audit'}</button>
           {auditState === 'saved' ? <small>Audit saved.</small> : auditState === 'error' ? <small>Audit could not be saved.</small> : null}
         </form>
         <form onSubmit={submitTime}>
@@ -4844,7 +4830,7 @@ function BetaEvidenceEntryForms({ onRecordAudit, onRecordTime }) {
           <label><span>Minutes</span><input required min="1" max="1440" type="number" value={timeDraft.minutes} onChange={(event) => updateTime('minutes', event.target.value)} /></label>
           <label><span>Date</span><input required type="date" value={timeDraft.periodDate} onChange={(event) => updateTime('periodDate', event.target.value)} /></label>
           <label><span>Optional Note</span><textarea value={timeDraft.note} onChange={(event) => updateTime('note', event.target.value)} /></label>
-          <button type="submit" disabled={timeState === 'saving'}>{timeState === 'saving' ? 'Saving...' : 'Save Time'}</button>
+          <button type="submit" disabled={!onRecordTime || timeState === 'saving'}>{timeState === 'saving' ? 'Saving...' : 'Save Time'}</button>
           {timeState === 'saved' ? <small>Time saved.</small> : timeState === 'error' ? <small>Time could not be saved.</small> : null}
         </form>
       </div>
@@ -4895,13 +4881,13 @@ function BetaParticipantActivityPanel({ payload, loading, onPageChange, onSegmen
   const lastVisible = payload.offset + participantRows.length;
 
   return (
-    <details className="beta-participant-details">
-      <summary>
-        <span>View Participant Activity</span>
+    <section className="beta-participant-details">
+      <div className="bd-heading">
+        <h3>Participant activity</h3>
         <small>{payload.total ?? participantRows.length} workspace{(payload.total ?? participantRows.length) === 1 ? '' : 's'}</small>
-      </summary>
+      </div>
       <div className="beta-participant-intro">
-        <p>Match each masked code to the private invite registry. Full codes and student identities are not stored here.</p>
+        <p>Includes internal workspaces for review. Student totals exclude the Other group. Email status reflects current subscriptions.</p>
         <span>Showing {firstVisible}-{lastVisible} of {payload.total ?? participantRows.length} workspaces.</span>
       </div>
       {participantRows.length ? (
@@ -4923,25 +4909,27 @@ function BetaParticipantActivityPanel({ payload, loading, onPageChange, onSegmen
               {participantRows.map((participant) => {
                 const hasActivity =
                   participant.programViews > 0 ||
+                  participant.currentSaves > 0 ||
                   participant.programsSaved > 0 ||
                   participant.programsWatched > 0 ||
+                  participant.currentWatches > 0 ||
                   participant.focusCompleted ||
                   participant.alertsEnabled ||
                   participant.sourceClicks > 0 ||
                   participant.contributions > 0;
                 return (
                   <tr key={participant.workspaceId}>
-                    <td>
+                    <td data-label="Invite">
                       <strong>{participant.codeLabel}</strong>
-                      <span>{hasActivity ? 'Explored' : 'Opened only'}</span>
+                      <span>{participant.testerSegment === 'other' ? 'Internal' : hasActivity ? 'Explored' : 'No tracked actions'}</span>
                     </td>
-                    <td>
+                    <td data-label="Tester group">
                       <label className="beta-participant-segment">
                         <span className="sr-only">Tester group for {participant.codeLabel}</span>
                         <select
                           value={participant.testerSegment || 'unknown'}
                           onChange={(event) => onSegmentChange(participant.workspaceId, event.target.value)}
-                          disabled={loading}
+                          disabled={loading || !onSegmentChange}
                         >
                           {testerSegmentOptions.map((option) => (
                             <option value={option.value} key={option.value}>{option.label}</option>
@@ -4949,28 +4937,28 @@ function BetaParticipantActivityPanel({ payload, loading, onPageChange, onSegmen
                         </select>
                       </label>
                     </td>
-                    <td>
+                    <td data-label="Last active">
                       <strong>{formatDateTime(participant.latestActivityAt)}</strong>
                       <span>{participant.activeDays} active day{participant.activeDays === 1 ? '' : 's'}</span>
                     </td>
-                    <td>
+                    <td data-label="Activity">
                       <strong>{participant.sessions} session{participant.sessions === 1 ? '' : 's'}</strong>
                       <span>{participant.programViews} program view{participant.programViews === 1 ? '' : 's'}</span>
                     </td>
-                    <td>
-                      <strong>{participant.programsSaved} ever saved · {participant.programsWatched} ever watched</strong>
+                    <td data-label="Programs">
+                      <strong>{participant.currentSaves ?? 'N/A'} saved · {participant.currentWatches ?? 'N/A'} watching</strong>
                       <span>{participant.sourceClicks} official source click{participant.sourceClicks === 1 ? '' : 's'}</span>
                     </td>
-                    <td>
-                      <strong>{participant.focusCompleted ? 'Focus set' : 'Focus not set'}</strong>
-                      <span>{participant.alertsEnabled ? 'Alerts enabled' : 'Alerts not enabled'}</span>
+                    <td data-label="Setup">
+                      <strong className={participant.alertsEnabled ? 'bd-active' : participant.currentWatches > 0 ? 'bd-warning' : ''}>{participant.alertsEnabled ? 'Email active' : participant.currentWatches > 0 ? 'Watching without email' : 'Email inactive'}</strong>
+                      <span>{participant.focusCompleted ? 'Focus save recorded' : 'No Focus save event'}</span>
                     </td>
-                    <td>
-                      <strong>{participant.eligibleActivated ? 'Eligible activated' : 'No eligible decision yet'}</strong>
+                    <td data-label="Value">
+                      <strong>{participant.eligibleActivated ? 'Decision recorded' : 'No decision date recorded'}</strong>
                       <span>{participant.relevantPrograms ?? 0} relevant · {participant.newDiscoveries ?? 0} newly discovered</span>
                       <span>{participant.relevantWindowEligible ? (participant.relevantWindowReturned ? 'Returned after a relevant alert' : 'No return after mature alert yet') : 'Relevant-window return: N/A'}</span>
                     </td>
-                    <td>
+                    <td data-label="Support">
                       <strong>{participant.latestSupportLevel ? formatDisplayLabel(participant.latestSupportLevel) : 'Not recorded'}</strong>
                       <span>{participant.externalActions ?? 0} external action{participant.externalActions === 1 ? '' : 's'} · {formatDisplayLabel(participant.latestActionState || 'none')}</span>
                       <span>Legacy check-in: {formatBetaOutcome(participant.latestOutcome)}</span>
@@ -4989,7 +4977,7 @@ function BetaParticipantActivityPanel({ payload, loading, onPageChange, onSegmen
           <button
             type="button"
             onClick={() => onPageChange(Math.max(0, payload.offset - payload.limit))}
-            disabled={loading || payload.offset === 0}
+            disabled={loading || !onPageChange || payload.offset === 0}
           >
             Previous
           </button>
@@ -4997,13 +4985,13 @@ function BetaParticipantActivityPanel({ payload, loading, onPageChange, onSegmen
           <button
             type="button"
             onClick={() => onPageChange(payload.offset + payload.limit)}
-            disabled={loading || !payload.hasMore}
+            disabled={loading || !onPageChange || !payload.hasMore}
           >
             Next
           </button>
         </div>
       ) : null}
-    </details>
+    </section>
   );
 }
 
@@ -6200,7 +6188,9 @@ function formatDateTime(value) {
     return '-';
   }
 
-  const date = new Date(value);
+  // SQLite datetime('now') is UTC even though the string has no suffix.
+  const date = new Date(typeof value === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?$/.test(value)
+    ? value.replace(' ', 'T') + 'Z' : value);
 
   if (Number.isNaN(date.getTime())) {
     return value;
@@ -6211,6 +6201,7 @@ function formatDateTime(value) {
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+    timeZoneName: 'short',
   });
 }
 
@@ -6549,6 +6540,7 @@ function BetaAlertSystem({
           const activation = await postJson(watchEndpoint, {
             accessCode,
             alertRevision: focusSync.revision,
+            sessionId: focusSync.sessionId,
             workspaceRevision: focusSync.workspaceRevision,
             firstName: payload.firstName, lastName: payload.lastName,
             ...(confirmedLink ? { confirmedLink } : { turnstileToken }),

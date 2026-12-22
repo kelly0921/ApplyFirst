@@ -23,8 +23,8 @@ export function canUseConfirmedLink(accessCode, signup, email) {
     Boolean(signup.email) && signup.email === email.trim().toLowerCase();
 }
 
-export async function loadBetaWorkspace(workerBaseUrl, accessCode, signupEmail = '') {
-  const payload = await postJson(`${workerBaseUrl}/workspace/load`, { accessCode, signupEmail });
+export async function loadBetaWorkspace(workerBaseUrl, accessCode, signupEmail = '', sessionId) {
+  const payload = await postJson(`${workerBaseUrl}/workspace/load`, { accessCode, signupEmail, sessionId });
   if (payload?.ok !== true || (payload.exists !== true &&
       !(payload.exists === false && payload.invited === true))) {
     throw new Error('Invalid workspace response.');
@@ -44,8 +44,8 @@ export function applySignupDefaults(prefs, signup) {
   };
 }
 
-export async function saveBetaWorkspace(workerBaseUrl, accessCode, state, revision) {
-  const saved = await postJson(`${workerBaseUrl}/workspace`, { accessCode, state, revision });
+export async function saveBetaWorkspace(workerBaseUrl, accessCode, state, revision, tracking = {}) {
+  const saved = await postJson(`${workerBaseUrl}/workspace`, { ...tracking, accessCode, state, revision });
   if (!saved.ok || saved.revision !== revision + 1) throw new Error('Workspace save was not confirmed.');
   return saved;
 }
