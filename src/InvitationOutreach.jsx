@@ -18,6 +18,27 @@ function Counts({ row }) {
   </>;
 }
 
+export function AlertReminderOutreach({ rows, formatTime }) {
+  if (!rows) return <p role="status">Reminder tracking is unavailable.</p>;
+  if (!rows.length) return <p>No email activation reminders recorded yet.</p>;
+  const activated = rows.filter(row => row.activatedAt).length;
+  return <>
+    <p><strong>{activated} of {rows.length}</strong> activated after the reminder · {rows.filter(row => row.active).length} currently active</p>
+    <div className="beta-participant-table-wrap" tabIndex={0} role="region" aria-label="Activation reminder results">
+      <table className="beta-participant-table outreach-table" aria-label="Email activation reminders">
+        <thead><tr><th scope="col">Student</th><th scope="col">Reminder sent</th>
+          <th scope="col">First activation after send</th><th scope="col">Email now</th></tr></thead>
+        <tbody>{rows.map(row => <tr key={row.firstName + row.sentAt}>
+          <th scope="row">{row.firstName}</th>
+          <td data-label="Sent">{formatTime(row.sentAt)}</td>
+          <td data-label="Activated">{row.activatedAt ? formatTime(row.activatedAt) : 'None recorded'}</td>
+          <td data-label="Email now">{row.active ? 'On' : 'Off'}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+  </>;
+}
+
 export default function InvitationOutreach({ rows }) {
   const [selected, setSelected] = useState('');
   if (!rows) return <p role="status">Outreach data is unavailable.</p>;

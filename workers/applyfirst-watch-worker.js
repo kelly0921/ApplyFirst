@@ -3,7 +3,7 @@ import { appliedAiSearchAt, isAppliedAiLead } from './applied-ai-radar.js';
 import { buildAccessEmail } from './access-emails.js';
 import {
   ACTIVE_EMAIL_SQL, ACTIVE_EMAIL_WORKSPACES_SQL, PROFILE_COUNTS_SQL,
-  STUDENT_WORKSPACE_IDS_SQL, WATCH_COUNTS_SQL, executiveMetrics, engagementMetrics, setupMetrics,
+  STUDENT_WORKSPACE_IDS_SQL, WATCH_COUNTS_SQL, executiveMetrics, engagementMetrics, setupMetrics, alertReminderMetrics,
 } from './beta-metrics.js';
 import { saveWaitlistRequest } from './applyfirst-capture-worker.js';
 import { opportunities } from '../src/opportunities.js';
@@ -2597,6 +2597,7 @@ async function getBetaAnalyticsSummary(env) {
     overview,
     engagement,
     setupPaths,
+    alertReminders,
   ] = await Promise.all([
     env.DB.prepare(
       `select
@@ -2733,6 +2734,10 @@ async function getBetaAnalyticsSummary(env) {
     executiveMetrics(env.DB, now),
     engagementMetrics(env.DB, now),
     setupMetrics(env.DB, since30Days),
+    alertReminderMetrics(env.DB).catch(() => {
+      console.warn('[ApplyFirst] Alert reminder metrics unavailable');
+      return null;
+    }),
   ]);
 
   return {
@@ -2742,6 +2747,7 @@ async function getBetaAnalyticsSummary(env) {
     overview,
     engagement,
     setupPaths,
+    alertReminders,
     periodDays: 30,
     workspaces: {
       total: Number(workspaceTotals?.total || 0),

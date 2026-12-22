@@ -1,6 +1,6 @@
 import { mountVerification } from './verification';
 import { WelcomeSetup, WelcomeComplete, WatchEmailPrompt } from './WelcomeSetup';
-import InvitationOutreach from './InvitationOutreach';
+import InvitationOutreach, { AlertReminderOutreach } from './InvitationOutreach';
 import BetaOverview from './BetaOverview';
 import BetaEngagement from './BetaEngagement';
 import { MetricExplorer, MetricBar, MonitoringOverview, ProgramRanking } from './BetaDetails';
@@ -4296,6 +4296,9 @@ function BetaMetricsPanel({
       <BetaEngagement engagement={metrics.engagement} studentValue={studentValue} />
       <MetricExplorer>
         <section aria-label="Outreach">
+          <BetaMetricSection title="Email activation reminders" description="One personal reminder per student. Activation can happen through any setup path. Timing alone cannot tell us what prompted it.">
+            <AlertReminderOutreach rows={metrics.alertReminders} formatTime={formatDateTime} />
+          </BetaMetricSection>
           <BetaMetricSection title="Invitation outreach" description="Joins are credited to the last email before signup. Alerts, saves and Watches show current activity.">
             <InvitationOutreach rows={metrics.outreach} />
           </BetaMetricSection>

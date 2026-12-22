@@ -47,6 +47,23 @@ export async function setupMetrics(db, since) {
 export const ACTIVE_EMAIL_WORKSPACES_SQL = `select distinct workspace_id from watch_requests
   where ${ACTIVE_EMAIL_SQL} and workspace_id is not null`;
 
+// A later unsubscribe changes current status but preserves the activation milestone.
+export async function alertReminderMetrics(db) {
+  const { results } = await db.prepare(`select r.first_name as firstName, r.sent_at as sentAt,
+      (select e.occurred_at from beta_product_events e
+       where e.workspace_id=r.workspace_id and e.event_name='alerts_enabled'
+         and julianday(e.occurred_at)>julianday(r.sent_at)
+       order by julianday(e.occurred_at) limit 1) as activatedAt,
+      r.workspace_id in (${ACTIVE_EMAIL_WORKSPACES_SQL}) as active
+    from beta_alert_setup_reminders r
+    join beta_access_workspaces w on w.id=r.workspace_id
+    join beta_invitations i on i.access_code_hash=w.access_code_hash
+      and i.recipient_email_hash=r.recipient_email_hash
+    where w.id in (${STUDENT_WORKSPACE_IDS_SQL}) and coalesce(i.tester_segment,'unknown')!='other'
+    order by r.sent_at desc`).all();
+  return results;
+}
+
 export const PROFILE_COUNTS_SQL = `with active_email as (${ACTIVE_EMAIL_WORKSPACES_SQL})
   select count(*) as profiles,
     (select count(*) from active_email where workspace_id in

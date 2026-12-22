@@ -646,6 +646,30 @@ test('multiple formats and requests count one student and exclude skipped sends'
   assert.equal(data.reliability.deliveries.sent, 2);
 });
 
+test('personal reminders track later server activation separately from current consent and invitations', async t => {
+  const w = lab(t);
+  const user = w.person('reminded');
+  w.run("update beta_invitations set recipient_email_hash='recipient'");
+  const sent = iso(-1);
+  const record = id => w.run("insert into beta_alert_setup_reminders values(?,'reminded','recipient','Alex',?)", id, sent);
+  record('m1');
+  assert.throws(() => record('m2'), /unique/i);
+  w.run("insert into beta_product_events(id,workspace_id,event_name,occurred_at) values('old','reminded','alerts_enabled',?)", iso(-2));
+  const rows = async () => (await w.api('/analytics/summary')).alertReminders;
+  assert.deepEqual(await rows(), [{ firstName: 'Alex', sentAt: sent, activatedAt: null, active: 0 }]);
+  assert.deepEqual((await w.api('/analytics/summary')).outreach, []);
+  await user.activate();
+  const [after] = await rows();
+  assert.ok(Date.parse(after.activatedAt) > Date.parse(sent));
+  assert.equal(after.active, 1);
+  w.run("update watch_requests set status='unsubscribed',unsubscribed_at=?", iso());
+  assert.deepEqual(await rows(), [{ ...after, active: 0 }]);
+  await user.activate();
+  assert.deepEqual(await rows(), [after]);
+  w.run("update beta_invitations set recipient_email_hash='changed'");
+  assert.deepEqual(await rows(), []);
+});
+
 test('outreach attributes joins once and reflects current alert consent and Watches', async t => {
   const w = lab(t);
   const student = w.person('outreach');
