@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import worker, { runProactiveDelivery, classifySourceText, confirmedOpeningStop, buildReadinessItem } from '../workers/applyfirst-watch-worker.js';
 import { allowsProgramEmail, confirmationKey, timingConfirmationKey, needsLiveForm, intakeAcceptsAlerts } from '../src/confirmed-watch.js';
 import { opportunities } from '../src/opportunities.js';
-import { programNotice } from '../src/notification-status.js';
+import { canOfferWatchEmail, programNotice } from '../src/notification-status.js';
 
 const db = new DatabaseSync(':memory:');
 for (const file of readdirSync('cloudflare/d1').filter(f => f.endsWith('.sql')).sort()) {
@@ -97,6 +97,16 @@ assert.equal(programNotice(program, null, true, true).label, 'Email unverified')
 assert.equal(programNotice(program, { ...subscription, readyIds: [] }, true, true).label, 'Monitoring only');
 assert.equal(programNotice(program, subscription, true, true, { relevance: 'not_eligible', relevanceSource: 'explicit' }).label, 'Opening alerts paused');
 const regular = opportunities.find(p => p.id === 'linkedin-first-play');
+const inactive = { active: false, readyIds: [regular.id] };
+const prefs = { classYear: 'Sophomore' };
+assert.equal(canOfferWatchEmail(regular, inactive, true, prefs), true);
+assert.equal(canOfferWatchEmail(regular, null, true, prefs), false);
+assert.equal(canOfferWatchEmail(regular, inactive, true, { classYear: 'Senior' }), false);
+assert.equal(canOfferWatchEmail(regular, inactive, true, prefs, { relevance: 'not_eligible', relevanceSource: 'explicit' }), false);
+assert.equal(canOfferWatchEmail(program, { ...subscription, active: false }, false, prefs), false);
+for (const override of [{ active: true }, { readyIds: [] }, { waitingForForm: [regular.id] }]) {
+  assert.equal(canOfferWatchEmail(regular, { ...inactive, ...override }, true, prefs), false);
+}
 assert.equal(programNotice(regular, { ...subscription, focusIds: [regular.id] }, false).label, 'My Focus match');
 const key = confirmationKey(id);
 const watch = (watching, eligibilityKey) => worker.fetch(new Request('https://example.invalid/analytics/program-watches', {

@@ -1,5 +1,14 @@
 import { ACTIVE_EMAIL_SQL } from './beta-metrics.js';
 
+export const setupEvents = new Set(['prompt_viewed', 'setup_reviewed', 'setup_attempted',
+  'setup_failed', 'setup_conflict', 'setup_dismissed', 'setup_back']);
+
+export function setupContext(flow) {
+  if (!['onboarding', 'watch', 'returning'].includes(flow?.path) ||
+      typeof flow.id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(flow.id)) return null;
+  return { path: flow.path, flowId: flow.id };
+}
+
 export const serverEvents = new Set([
   'browse_without_alerts',
   'session_started', 'program_saved', 'program_unsaved', 'watch_started', 'watch_stopped',
@@ -24,6 +33,7 @@ export function productEvent(db, workspace, body, name, at, {
 }
 
 export function activationEvents(db, workspace, body, id, now) {
+  const flow = setupContext(body.setupFlow);
   const inserted = 'exists (select 1 from watch_requests where id=? and workspace_id=?';
   return [
     productEvent(db, workspace, body, 'focus_saved', now, {
@@ -33,14 +43,14 @@ export function activationEvents(db, workspace, body, id, now) {
     // profile is a Focus save, even when the replacement has a new request ID.
     db.prepare(`insert into beta_product_events
       (id,workspace_id,session_id,event_name,context_json,occurred_at)
-      select ?,?,?,'alerts_enabled',json_object('source','email','status',
+      select ?,?,?,'alerts_enabled',json_object('source','email','path',?,'flowId',?,'status',
         case when exists (select 1 from watch_requests where workspace_id=? and id!=?
           and preferred_contact_method in ('email','both') and trim(coalesce(email,''))!=''
           and coalesce(notification_consent_at,'')!='' and (status in ('inactive','unsubscribed')
             or coalesce(unsubscribed_at,'')!='')) then 'reactivated' else 'first_observed' end),?
       where ${inserted} and ${ACTIVE_EMAIL_SQL})
         and not exists (select 1 from watch_requests where workspace_id=? and id!=? and ${ACTIVE_EMAIL_SQL})`)
-      .bind(crypto.randomUUID(), workspace, trackingId(body.sessionId), workspace, id, now,
+      .bind(crypto.randomUUID(), workspace, trackingId(body.sessionId), flow?.path ?? null, flow?.flowId ?? null, workspace, id, now,
         id, workspace, workspace, id),
   ];
 }

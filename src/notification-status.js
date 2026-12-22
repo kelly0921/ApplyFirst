@@ -1,6 +1,24 @@
 import { intakeAcceptsAlerts } from './confirmed-watch.js';
 import { canUseLiveTiming, getMonitoringReadiness } from './opportunities.js';
-import { evaluateStudentDelivery, inferProgramCycleKey } from '../workers/proactive-delivery.js';
+import { evaluateStudentDelivery, inferProgramCycleKey, matchProgramToFocus } from '../workers/proactive-delivery.js';
+
+export function canOfferWatchEmail(program, email, confirmed, prefs, evidence, attempts) {
+  if (email?.active !== false || !email.readyIds?.includes(program.id)) return false;
+  if (prefs.classYear && program.classYears?.length && !matchProgramToFocus(prefs, program).classMatch) return false;
+  if (programNotice(program, email, true, confirmed, evidence, attempts).action !== 'activate') return false;
+  if (email.classConflicts?.includes(program.id) || email.waitingForForm?.includes(program.id)) return false;
+  return openingEligibility(program, true, evidence, attempts).eligible;
+}
+
+function openingEligibility(program, watched, evidence, attempts) {
+  const cycle = inferProgramCycleKey(program);
+  const year = cycle.match(/20\d\d/)?.[0];
+  return evaluateStudentDelivery({
+    relationship: { ...evidence, applicationAttempts: attempts, isWatching: watched },
+    programCycleKey: cycle, deliveryClass: 'act_now',
+    isFutureCycle: year ? Number(year) > new Date().getUTCFullYear() : undefined,
+  });
+}
 
 export function timingDescription(timing) {
   return ({
@@ -39,13 +57,7 @@ export function programNotice(program, email, watched, confirmed, evidence, atte
   if (watched && email.waitingForForm?.includes(id)) {
     return result('Waiting for verification', 'Your Watch is saved. Email waits for a fresh check of the application form.');
   }
-  const cycle = inferProgramCycleKey(program);
-  const year = cycle.match(/20\d\d/)?.[0];
-  const eligibility = evaluateStudentDelivery({
-    relationship: { ...evidence, applicationAttempts: attempts, isWatching: watched },
-    programCycleKey: cycle, deliveryClass: 'act_now',
-    isFutureCycle: year ? Number(year) > new Date().getUTCFullYear() : undefined,
-  });
+  const eligibility = openingEligibility(program, watched, evidence, attempts);
   if (!eligibility.eligible) {
     return result('Opening alerts paused', eligibility.suppressionReason.includes('application') ||
       eligibility.suppressionReason.includes('applied')

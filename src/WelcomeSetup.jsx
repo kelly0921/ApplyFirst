@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import './welcome.css';
 
 function Icon({ name }) {
@@ -65,8 +65,56 @@ function Choice({ name, label, icon, options, labels, prefs, setAlertPrefs }) {
   );
 }
 
+export function WatchEmailPrompt({ name, returning = false, onReview, onDismiss, trackSetup }) {
+  const [flow] = useState(() => ({ path: returning ? 'returning' : 'watch', id: crypto.randomUUID() }));
+  const element = useRef(null);
+  const seen = useRef(false);
+  const markSeen = () => {
+    if (seen.current) return;
+    seen.current = true;
+    trackSetup(flow, 'prompt_viewed');
+  };
+  useEffect(() => {
+    if (seen.current || !window.IntersectionObserver) return;
+    let visible = false;
+    const check = () => {
+      if (visible && !document.hidden) markSeen();
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.intersectionRatio >= 0.5;
+      check();
+    }, { threshold: 0.5 });
+    observer.observe(element.current);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, []);
+  const respond = (event, action) => {
+    markSeen();
+    trackSetup(flow, event);
+    action(name, flow);
+  };
+  return (
+    <section ref={element} className={returning ? 'watch-email-prompt watch-reminder' : 'watch-email-prompt'}
+      aria-label={returning ? 'Watch email reminder' : 'Watch saved'}>
+      <div role="status">
+        {!returning && <span><Icon name="check" /> Watch saved</span>}
+        <strong>You’re watching {name}.</strong>
+        <p>{returning ? 'Email alerts are off. Turn them on to hear when applications open.'
+          : 'Email is off. Turn it on to hear about future openings, even when you’re away from ApplyFirst.'}</p>
+      </div>
+      <footer>
+        <button type="button" onClick={() => respond('setup_reviewed', onReview)}><Icon name="bell" />Set up email alerts</button>
+        <button type="button" onClick={() => respond('setup_dismissed', onDismiss)}>{returning ? 'Don’t show again' : 'Maybe later'}</button>
+      </footer>
+    </section>
+  );
+}
+
 export function WelcomeSetup({
-  mark, signup, prefs, setAlertPrefs, options, timingLabels, firstName, lastName, email,
+  mark, signup, watchName, prefs, setAlertPrefs, options, timingLabels, firstName, lastName, email,
   setFirstName, setLastName, setEmail, disabled, busy, message, failed, onActivate, onSkip, onExit, onRetry, children,
 }) {
   const [editing, setEditing] = useState(!firstName || !lastName || !email);
@@ -77,21 +125,24 @@ export function WelcomeSetup({
       <div className="welcome-intro">
         <div className="welcome-brand">{mark}ApplyFirst</div>
         <Flight />
-        <h1 id="welcome-title">{greeting ? <>Welcome, <span>{greeting}!</span></> : 'Welcome to ApplyFirst!'}</h1>
-        <p>Tell us what interests you. We’ll check official sources and email you when matching applications open.</p>
+        <h1 id="welcome-title">{watchName ? <>Your Watch is <span>saved.</span></>
+          : <>Know when applications <span>open.</span></>}</h1>
+        <p>{watchName
+          ? <>You’re watching <strong>{watchName}</strong>. Activate email for future updates that match your eligibility and timing.</>
+          : 'We check official program pages so you don’t have to. Get an email when a matching opportunity opens.'}</p>
         <ul>
-          <li><Icon name="check" />New openings that fit your focus</li>
-          {prefs.sendTiming === 'prepOpenDeadline' && <li><Icon name="check" />Early preparation reminders</li>}
-          {prefs.sendTiming !== 'openOnly' && <li><Icon name="check" />Deadline reminders</li>}
+          <li><Icon name="check" />Programs that fit your class year and interests</li>
           <li><Icon name="check" />Updates for programs you Watch</li>
+          {prefs.sendTiming === 'prepOpenDeadline' && <li><Icon name="check" />Early preparation reminders</li>}
+          {['openAndDeadline', 'prepOpenDeadline'].includes(prefs.sendTiming) && <li><Icon name="check" />Reminders before verified deadlines</li>}
         </ul>
       </div>
       <form className="welcome-form" onSubmit={event => {
         event.preventDefault();
         if (!disabled && !busy) onActivate();
       }}>
-        <h2>Set up your alerts</h2>
-        <p>{signup ? 'We used your waitlist details. Review or edit them below.' : 'Choose your preferences. You can change them anytime in My Focus.'}</p>
+        <h2>{watchName ? 'Review your email alerts' : greeting ? `Welcome, ${greeting}!` : 'Set up your alerts'}</h2>
+        <p>{signup ? 'Check your details below, then activate your alerts.' : 'Choose your preferences. You can change them anytime in My Focus.'}</p>
         <fieldset disabled={busy}>
           {editing ? (
             <div className="welcome-contact-fields">
@@ -110,7 +161,7 @@ export function WelcomeSetup({
           <Choice {...choices} name="roleTrack" icon="case" label="Career interest" options={options.roleTracks} />
           <Choice {...choices} name="sendTiming" icon="calendar" label="Alert timing" options={Object.keys(timingLabels)} labels={timingLabels} />
         </fieldset>
-        <p className="welcome-consent">By activating, you agree to receive recommendations and email alerts for programs you Watch, even outside your interests. Unsubscribe anytime.</p>
+        <p className="welcome-consent">By activating, you agree to email recommendations and alerts for programs you Watch, even outside your interests. Unsubscribe anytime.</p>
         {children}
         {onRetry ? <p role="alert">We couldn’t check your settings. <button type="button" onClick={onRetry}>Try again</button></p>
           : failed ? <p role="alert">Alerts weren’t activated. Please try again.</p>
@@ -118,7 +169,10 @@ export function WelcomeSetup({
         <button className="welcome-action" disabled={disabled} type="submit">
           <Icon name="bell" />{busy ? 'Activating…' : 'Activate email alerts'}
         </button>
-        <button type="button" className="welcome-skip" disabled={busy} onClick={onSkip}>Browse without alerts</button>
+        <button type="button" className="welcome-skip" disabled={busy} onClick={onSkip}>
+          {watchName ? 'Back to programs without email' : 'Browse without email alerts'}
+        </button>
+        <p className="welcome-later">You can turn on email later in My Focus.</p>
       </form>
       <button className="welcome-exit" type="button" onClick={onExit} disabled={busy}>Sign out</button>
     </section>

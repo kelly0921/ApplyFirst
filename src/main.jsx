@@ -1,5 +1,5 @@
 import { mountVerification } from './verification';
-import { WelcomeSetup, WelcomeComplete } from './WelcomeSetup';
+import { WelcomeSetup, WelcomeComplete, WatchEmailPrompt } from './WelcomeSetup';
 import InvitationOutreach from './InvitationOutreach';
 import BetaOverview from './BetaOverview';
 import BetaEngagement from './BetaEngagement';
@@ -7,7 +7,7 @@ import { MetricExplorer, MetricBar, MonitoringOverview, ProgramRanking } from '.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { akunaSessions, confirmationKey, timingConfirmationKey } from './confirmed-watch.js';
-import { programNotice, timingDescription } from './notification-status.js';
+import { canOfferWatchEmail, programNotice, timingDescription } from './notification-status.js';
 import { matchProgramToFocus } from '../workers/proactive-delivery.js';
 import './styles.css';
 import programsScreenshot from '../docs/assets/screenshots/applyfirst-programs-desktop.png';
@@ -497,6 +497,7 @@ function sendProductEvent(workerBaseUrl, accessCode, sessionId, eventName, detai
     sessionId,
     eventId: crypto.randomUUID(),
     eventName,
+    setupFlow: details.setupFlow,
     occurredAt: new Date().toISOString(),
     programId: details.programId || '',
     outcome: details.outcome || '',
@@ -967,6 +968,10 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   // Keep the verified contact separate from the public form and the workspace snapshot.
   const [signupPrefill, setSignupPrefill] = useState(null);
   const [welcomeComplete, setWelcomeComplete] = useState(false);
+  const [watchOffer, setWatchOffer] = useState(null);
+  const offerDismissed = useRef(false);
+  const initialReminderIds = useRef(null);
+  const reviewingWatch = watchOffer?.reviewing === true;
   const analyticsSessionIdRef = useRef(cleanCaptureMode ? '' : getAnalyticsSessionId());
   const deliveryEntryContextRef = useRef(cleanCaptureMode || linkSession ? null : getInitialDeliveryEntryContext());
   const viewedProgramIdsRef = useRef(new Set());
@@ -1164,6 +1169,10 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   );
 
   const selectedOpportunity = sortedFiltered.find((item) => item.id === selectedId) ?? sortedFiltered[0] ?? null;
+  useEffect(() => {
+    if (watchOffer && ((!watchOffer.reviewing && watchOffer.id !== selectedOpportunity?.id) || activeView !== 'monitor' ||
+        emailStatus?.active || !hasAccess)) setWatchOffer(null);
+  }, [watchOffer, selectedOpportunity?.id, activeView, emailStatus?.active, hasAccess]);
   const activeSavedIds = [...activeSavedIdSet];
   const savedOpportunities = opportunityRecords.filter((item) => activeSavedIdSet.has(item.id));
   const watchIntentOpportunities = opportunityRecords.filter(item => activeWatchIntentIdSet.has(item.id))
@@ -1532,6 +1541,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       .then((payload) => {
         if (cancelled) return;
         const watches = Array.isArray(payload.watches) ? payload.watches : [];
+        initialReminderIds.current ??= onboardingProgress.welcomePending ? [] : payload.emailStatus?.reminderIds ?? [];
         setEmailStatus(payload.emailStatus ?? null);
         setConfirmedWatches(Object.fromEntries(watches.map(watch => [watch.programId, watch.confirmed])));
         setWatchIntentProgramIds(watches.filter(watch => watch.isWatching).map(watch => watch.programId));
@@ -1557,14 +1567,14 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   useEffect(() => {
     // Returning from Turnstile or another tab must not disable the first click.
     // Initial load, explicit retries and the post-save refresh still run above.
-    if (!canLoadWatches || onboardingProgress.welcomePending) return;
+    if (!canLoadWatches || onboardingProgress.welcomePending || reviewingWatch) return;
     const refresh = () => {
       refreshWatches();
       setRefreshWorkspace(true);
     };
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
-  }, [canLoadWatches, onboardingProgress.welcomePending]);
+  }, [canLoadWatches, onboardingProgress.welcomePending, reviewingWatch]);
 
   useEffect(() => {
     if (cleanCaptureMode || !canSyncWorkspace || !['loaded', 'new', 'synced'].includes(workspaceSyncState)) {
@@ -1659,19 +1669,41 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
 
   const showWelcome = canSyncWorkspace && !cleanCaptureMode && onboardingProgress.welcomePending &&
     !emailStatus?.active && !betaAlertSetup;
-  const pendingWelcomeView = useRef(false);
-  useEffect(() => {
-    if (!hasAccess || privacyViewRequested || ['idle', 'loading'].includes(workspaceSyncState)) {
-      pendingWelcomeView.current = false;
+  const reminderPrograms = !watchOffer && !offerDismissed.current && !betaAlertSetup &&
+    !onboardingProgress.alerted && !onboardingProgress.watchReminderDismissed &&
+    !syncReview && workspaceSyncState !== 'syncError' && canLoadWatches &&
+    programWatchState === 'loaded' ? watchIntentOpportunities.filter(item =>
+      initialReminderIds.current?.includes(item.id) && emailStatus?.reminderIds?.includes(item.id) &&
+      canOfferWatchEmail(item, emailStatus, confirmedWatches[item.id], alertPrefs,
+        programEvidence[item.id], applicationAttemptsByProgram[item.id])) : [];
+  const [firstFlow] = useState(() => ({ path: 'onboarding', id: crypto.randomUUID() }));
+  const pendingSetup = useRef(new Set());
+  const firstViewTracked = useRef(false);
+  const trackSetup = (setupFlow, eventName) => {
+    if (!canSyncWorkspace || cleanCaptureMode || privacyViewRequested) return;
+    if (setupFlow === firstFlow && !canLoadWatches) {
+      pendingSetup.current.add(eventName);
       return;
     }
-    // The form can render before the first workspace insert finishes.
-    if (showWelcome) pendingWelcomeView.current = true;
-    if (pendingWelcomeView.current && ['loaded', 'synced'].includes(workspaceSyncState)) {
-      pendingWelcomeView.current = false;
-      trackProductEvent('setup_viewed');
-    }
-  }, [hasAccess, showWelcome, workspaceSyncState]);
+    trackProductEvent(eventName, { setupFlow });
+  };
+  useEffect(() => {
+    if (!canLoadWatches) return;
+    for (const name of pendingSetup.current) trackSetup(firstFlow, name);
+    pendingSetup.current.clear();
+  }, [canLoadWatches]);
+  useEffect(() => {
+    if (!showWelcome) return;
+    const shown = () => {
+      if (!document.hidden && !firstViewTracked.current) {
+        firstViewTracked.current = true;
+        trackSetup(firstFlow, 'setup_viewed');
+      }
+    };
+    shown();
+    document.addEventListener('visibilitychange', shown);
+    return () => document.removeEventListener('visibilitychange', shown);
+  }, [showWelcome, canLoadWatches]);
 
   useEffect(() => {
     const deliveryContext = deliveryEntryContextRef.current;
@@ -1892,6 +1924,8 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     }
     if (checkingWatches || watchMutationState[id] === 'saving') return false;
     const wasWatching = activeWatchIntentIdSet.has(id);
+    initialReminderIds.current = [];
+    setWatchOffer(null);
 
     setWatchIntentProgramIds((currentIds) => (
       watching
@@ -1902,7 +1936,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
 
     if (canSyncWorkspace && opportunity) {
       try {
-        await saveProgramWatch(getWorkerBaseUrl(activeWatchEndpoint), {
+        const receipt = await saveProgramWatch(getWorkerBaseUrl(activeWatchEndpoint), {
           ...mutationTracking(id),
           eligibilityKey,
           accessCode: activeAccessCode,
@@ -1913,8 +1947,14 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
           readiness: getMonitoringReadiness(opportunity).status,
           watching,
         });
+        if (!receipt?.ok || receipt.programId !== id || receipt.watching !== watching) {
+          throw new Error('Watch change was not confirmed.');
+        }
         setWatchMutationState((current) => ({ ...current, [id]: 'saved' }));
         setConfirmedWatches(current => ({ ...current, [id]: Boolean(eligibilityKey) }));
+        if (watching && !wasWatching && receipt.offerEmailSetup && !offerDismissed.current) {
+          setWatchOffer({ id, name: getOpportunityDisplayTitle(opportunity) });
+        }
       } catch (error) {
         logClientIssue('program_watch_save', error, { programId: id, view: 'programs' });
         setWatchIntentProgramIds(ids => wasWatching
@@ -2268,7 +2308,12 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     setOnboardingProgress(current => ({ ...current, welcomePending: false, dismissed: true, browseWithoutAlerts }));
     setActiveView('monitor');
   };
-  if (showWelcome || welcomeComplete) {
+  const dismissWatchOffer = () => {
+    offerDismissed.current = true;
+    setWatchOffer(null);
+    requestAnimationFrame(() => document.querySelector(watchOffer?.returning ? '.hero-search input' : '.detail-watch-action')?.focus());
+  };
+  if (showWelcome || welcomeComplete || reviewingWatch) {
     return (
       <main className="welcome-page">
         {reviewNotice}
@@ -2282,11 +2327,26 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
             alertPrefs={alertPrefs} matches={alertPreviewMatches} savedOpportunities={savedOpportunities}
             watchIntentOpportunities={watchIntentOpportunities} waitlistIntent={signupPrefill}
             captureEndpoint={activeAlertEndpoint} watchEndpoint={activeWatchEndpoint} accessCode={activeAccessCode}
-            welcome={{ onSkip: () => finishWelcome(true), setAlertPrefs, onExit: returnToLanding }}
+            welcome={{
+              flow: reviewingWatch ? watchOffer.flow : firstFlow,
+              trackSetup,
+              watchName: reviewingWatch ? watchOffer.name : null,
+              onSkip: () => {
+                if (reviewingWatch) {
+                  trackSetup(watchOffer.flow, 'setup_back');
+                  dismissWatchOffer();
+                } else {
+                  trackSetup(firstFlow, 'setup_dismissed');
+                  finishWelcome(true);
+                }
+              },
+              setAlertPrefs, onExit: returnToLanding,
+            }}
             onSave={setup => {
               if (!setup.activated) return;
               saveBetaAlertSetup(setup);
-              finishWelcome();
+              if (reviewingWatch) setWatchOffer(null);
+              else finishWelcome();
               setWelcomeComplete(true);
             }}
           />
@@ -2411,6 +2471,18 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
               </aside>
             </section>
 
+            {reminderPrograms.length > 0 && (
+              <WatchEmailPrompt returning trackSetup={trackSetup} name={reminderPrograms.length === 1
+                ? getOpportunityDisplayTitle(reminderPrograms[0]) : `${reminderPrograms.length} programs`}
+                onReview={(name, flow) => {
+                  setWatchOffer({ returning: true, reviewing: true, name, flow });
+                  window.scrollTo({ top: 0, behavior: 'instant' });
+                }}
+                onDismiss={() => {
+                  setOnboardingProgress(current => ({ ...current, watchReminderDismissed: true }));
+                  document.querySelector('.hero-search input')?.focus({ preventScroll: true });
+                }} />
+            )}
             <section className="library-controls" aria-label="Search and filter opportunities">
               <div className="view-controls" aria-label="Class-year view">
                 <span>Class-Year View</span>
@@ -2534,6 +2606,16 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
 
               <aside className="opportunity-detail-column" aria-label="Selected program details">
                 <OpportunityDetail
+                  offerEmailSetup={watchOffer && watchOffer.id === selectedOpportunity?.id &&
+                    !betaAlertSetup && !onboardingProgress.alerted && !syncReview &&
+                    canOfferWatchEmail(selectedOpportunity, emailStatus, confirmedWatches[watchOffer.id],
+                      alertPrefs, programEvidence[watchOffer.id], applicationAttemptsByProgram[watchOffer.id])}
+                  trackSetup={trackSetup}
+                  onReviewEmail={(_name, flow) => {
+                    setWatchOffer({ ...watchOffer, reviewing: true, flow });
+                    window.scrollTo({ top: 0, behavior: 'instant' });
+                  }}
+                  onDismissEmail={dismissWatchOffer}
                   emailStatus={emailStatus}
                   onEmailSettings={openEmailSettings}
                   opportunity={selectedOpportunity}
@@ -4209,7 +4291,7 @@ function BetaMetricsPanel({
 
   return (
     <section className="maintainer-panel beta-metrics-panel" aria-label="Beta product metrics">
-      <BetaOverview overview={metrics.overview} updated={formatDateTime(refreshedAt || metrics.generatedAt)}
+      <BetaOverview overview={metrics.overview} setupPaths={metrics.setupPaths} updated={formatDateTime(refreshedAt || metrics.generatedAt)}
         waiting={waitlistPipeline.available ? waitlistPipeline.stillWaiting : null} />
       <BetaEngagement engagement={metrics.engagement} studentValue={studentValue} />
       <MetricExplorer>
@@ -6532,6 +6614,7 @@ function BetaAlertSystem({
       }
 
       setSubmitState('submitting');
+      welcome?.trackSetup(welcome.flow, 'setup_attempted');
       try {
         let watchSaved = false;
         let savedRevision;
@@ -6541,6 +6624,7 @@ function BetaAlertSystem({
             accessCode,
             alertRevision: focusSync.revision,
             sessionId: focusSync.sessionId,
+            setupFlow: welcome?.flow,
             workspaceRevision: focusSync.workspaceRevision,
             firstName: payload.firstName, lastName: payload.lastName,
             ...(confirmedLink ? { confirmedLink } : { turnstileToken }),
@@ -6602,6 +6686,7 @@ function BetaAlertSystem({
         setSubmitState('submitted');
         return;
       } catch (error) {
+        welcome?.trackSetup(welcome.flow, error.status === 409 ? 'setup_conflict' : 'setup_failed');
         setTurnstileResetKey((current) => current + 1);
         if (error.status === 409) {
           setSubmitState('conflict');
@@ -7737,6 +7822,7 @@ function OpportunityRecord({ opportunity, selected, saved, progress, onSelect, o
 }
 
 function OpportunityDetail({
+  offerEmailSetup, onReviewEmail, onDismissEmail, trackSetup,
   emailStatus,
   onEmailSettings,
   opportunity,
@@ -7864,7 +7950,10 @@ function OpportunityDetail({
           {watchMutationState === 'saving' ? 'Saving...' : watched ? 'Watching' : 'Watch'}
         </button>
       </div>
-      <section className="program-email-note" role="status" aria-label="Program email status">
+      {offerEmailSetup && watched && watchMutationState === 'saved' ? (
+        <WatchEmailPrompt trackSetup={trackSetup} name={getOpportunityDisplayTitle(opportunity)}
+          onReview={onReviewEmail} onDismiss={onDismissEmail} />
+      ) : <section className="program-email-note" role="status" aria-label="Program email status">
         {['loading', 'saving'].includes(watchMutationState) ? (
           <span>{watchMutationState === 'loading' ? 'Checking alerts…' : 'Updating Watch…'}</span>
         ) : (
@@ -7880,7 +7969,7 @@ function OpportunityDetail({
               </button>}
           </>
         )}
-      </section>
+      </section>}
       {watchMutationState === 'error' ? (
         <p className="detail-action-error" role="alert">
           Watch status was not saved. Please try again.

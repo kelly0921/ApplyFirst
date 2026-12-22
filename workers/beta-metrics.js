@@ -8,6 +8,42 @@ export const ACTIVE_EMAIL_SQL = `status = 'active'
 export const STUDENT_WORKSPACE_IDS_SQL = `select id from beta_access_workspaces
   where coalesce(nullif(tester_segment, ''), 'unknown') != 'other'`;
 
+// Group before counting. One student's best result wins across repeated visits
+// to a path. A My Focus activation cannot complete a different setup flow.
+export async function setupMetrics(db, since) {
+  const { results } = await db.prepare(`with events as (
+    select workspace_id,session_id,event_name,context_json->>'flowId' as flow,
+      context_json->>'path' as path
+    from beta_product_events
+    where occurred_at >= ? and workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
+      and session_id is not null and json_valid(context_json)
+      and event_name in ('setup_viewed','prompt_viewed','setup_reviewed','setup_attempted',
+        'setup_failed','setup_conflict','setup_back','setup_dismissed','alerts_enabled')
+  ), visits as (
+    select workspace_id,path,
+      max(event_name='alerts_enabled') as activated,
+      max(event_name in ('setup_failed','setup_conflict')) as failed,
+      max(event_name='setup_attempted') as attempted,
+      max(event_name='setup_reviewed') as reviewed,
+      max(event_name='setup_back') as backed,
+      max(event_name='setup_dismissed') as dismissed
+    from events where flow is not null and path in ('onboarding','watch','returning')
+    group by workspace_id,session_id,path,flow
+    having max(event_name in ('setup_viewed','prompt_viewed'))=1
+  ), students as (
+    select workspace_id,path,
+      max(case when activated then 7 when failed then 6 when attempted then 5
+        when backed then 4 when reviewed then 3 when dismissed then 2 else 1 end) as stage
+    from visits group by workspace_id,path
+  )
+  select path,count(*) as viewed,sum(stage>=3 or path='onboarding') as reviewed,
+    sum(stage>=5) as attempted,sum(stage=7) as activated,
+    sum(stage=6) as failed,sum(stage=5) as unconfirmed,sum(stage=4) as backed,
+    sum(stage=3) as reviewOnly,sum(stage=2) as dismissed,sum(stage=1) as viewOnly
+  from students group by path`).bind(since).all();
+  return Object.fromEntries(results.map(({ path, ...counts }) => [path, counts]));
+}
+
 export const ACTIVE_EMAIL_WORKSPACES_SQL = `select distinct workspace_id from watch_requests
   where ${ACTIVE_EMAIL_SQL} and workspace_id is not null`;
 

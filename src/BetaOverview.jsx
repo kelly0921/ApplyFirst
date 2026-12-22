@@ -59,7 +59,49 @@ function ActivityChart({ daily }) {
   </article>;
 }
 
-export default function BetaOverview({ overview, updated, waiting }) {
+function SetupPaths({ paths }) {
+  return <section className="bo-setup" aria-label="Email setup paths">
+    <h3>Email setup · Last 30 days</h3>
+    <p>Each student counts once per path at their furthest step. A student can appear in multiple paths.
+      Only activations confirmed by the server in the same setup flow count here.</p>
+    <div className="bo-paths">
+      {[
+        ['onboarding', 'First login', 'Browsed without alerts'],
+        ['watch', 'After Watch', 'Chose Maybe later'],
+        ['returning', 'Returning reminder', 'Chose Don’t show again'],
+      ].map(([path, title, skip]) => {
+        const row = paths[path];
+        if (!row?.viewed) return <article className="bo-panel" key={path}>
+          <h3>{title}</h3><p>No tracked views yet</p>
+        </article>;
+        const stops = [
+          ['No action recorded', row.viewOnly], [skip, row.dismissed],
+          ['Opened setup only', row.reviewOnly], ['Went back', row.backed],
+          ['Submission error or conflict', row.failed], ['No confirmation recorded', row.unconfirmed],
+        ];
+        return <article className="bo-panel" key={path}>
+          <h3>{title}</h3>
+          <p>{percent(row.activated, row.viewed)} activated</p>
+          {[
+            ['Viewed', row.viewed],
+            ...(path === 'onboarding' ? [] : [['Opened setup', row.reviewed]]),
+            ['Submitted', row.attempted], ['Activated', row.activated],
+          ].map(([label, count]) => <div className="bo-stage" key={label} data-step={label}>
+            <div><b>{label}</b><strong>{count}</strong></div>
+            <div className="bo-track"><div style={{ width: percent(count, row.viewed) }}/></div>
+          </div>)}
+          <div className="bo-stops">
+            <b>{row.viewed - row.activated} without activation here</b>
+            {stops.map(([label, count]) => count > 0 && <p key={label}><span>{label}</span><strong>{count}</strong></p>)}
+          </div>
+        </article>;
+      })}
+    </div>
+    <small>Tracking starts with this release. Missing activity can reflect an unfinished visit or a missing event.</small>
+  </section>;
+}
+
+export default function BetaOverview({ overview, updated, waiting, setupPaths }) {
   if (!overview || overview.invited == null) return <p>Overview unavailable. See detailed metrics below.</p>;
   const { invited, joined, activated, active, watching, applied, daily, withoutEmail } = overview;
   const stages = [
@@ -104,5 +146,6 @@ export default function BetaOverview({ overview, updated, waiting }) {
       <span><strong>{joined - activated}</strong> joined without recorded activation</span>
       <span><strong>{withoutEmail ?? '—'}</strong> watching without email</span>
     </div>
+    {setupPaths && <SetupPaths paths={setupPaths}/>}
   </div>;
 }

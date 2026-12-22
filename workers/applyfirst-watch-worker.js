@@ -1,9 +1,9 @@
-import { activationEvents, productEvent, serverEvents, trackingId, workspaceEvents } from './product-events.js';
+import { activationEvents, productEvent, serverEvents, setupContext, setupEvents, trackingId, workspaceEvents } from './product-events.js';
 import { appliedAiSearchAt, isAppliedAiLead } from './applied-ai-radar.js';
 import { buildAccessEmail } from './access-emails.js';
 import {
   ACTIVE_EMAIL_SQL, ACTIVE_EMAIL_WORKSPACES_SQL, PROFILE_COUNTS_SQL,
-  STUDENT_WORKSPACE_IDS_SQL, WATCH_COUNTS_SQL, executiveMetrics, engagementMetrics,
+  STUDENT_WORKSPACE_IDS_SQL, WATCH_COUNTS_SQL, executiveMetrics, engagementMetrics, setupMetrics,
 } from './beta-metrics.js';
 import { saveWaitlistRequest } from './applyfirst-capture-worker.js';
 import { opportunities } from '../src/opportunities.js';
@@ -56,6 +56,7 @@ const BETA_WORKSPACE_CODE_PATTERN = /^(?:AF-[A-Z0-9][A-Z0-9-]{4,58}[A-Z0-9]|AFS-
 const PRODUCT_EVENT_TIME_SQL = "coalesce(nullif(occurred_at, ''), created_at)";
 const PRODUCT_EVENT_NAMES = new Set([
   ...serverEvents,
+  ...setupEvents,
   'setup_viewed',
   'search_used',
   'program_viewed',
@@ -1101,10 +1102,17 @@ async function recordProductEvent(env, body) {
   if (serverEvents.has(eventName)) return { ok: true, ignored: true };
   const sessionId = trackingId(body.sessionId);
   const eventId = trackingId(body.eventId) || crypto.randomUUID();
-  const receiptId = eventName === 'setup_viewed' && sessionId
+  const flow = setupEvents.has(eventName) || eventName === 'setup_viewed' ? setupContext(body.setupFlow) : null;
+  if ((setupEvents.has(eventName) && !flow) || (flow && (!sessionId ||
+      (eventName === 'setup_viewed' && flow.path !== 'onboarding') ||
+      (flow.path === 'onboarding' && ['prompt_viewed','setup_reviewed','setup_back'].includes(eventName))))) {
+    throw httpError(400, 'Invalid setup event.');
+  }
+  const receiptId = flow ? `flow:${workspace.id}:${sessionId}:${flow.path}:${flow.flowId}:${eventName}`
+    : eventName === 'setup_viewed' && sessionId
     ? `setup:${workspace.id}:${sessionId}` : `client:${workspace.id}:${eventId}`;
   const occurredAt = normalizeEventTimestamp(body.occurredAt);
-  const context = await resolveProductEventContext(
+  const context = flow ?? await resolveProductEventContext(
     env,
     workspace.id,
     cleanString(body.programId, 160),
@@ -1128,7 +1136,7 @@ async function recordProductEvent(env, body) {
       workspace.id,
       sessionId,
       eventName,
-      cleanString(body.programId, 160),
+      flow ? '' : cleanString(body.programId, 160),
       '',
       JSON.stringify(context),
       occurredAt,
@@ -1784,9 +1792,16 @@ async function getProgramWatches(env, credential) {
     .bind(workspace.id)
     .all();
 
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const olderWatches = (result.results || []).filter(row =>
+    row.isWatching && Date.parse(row.startedAt) <= cutoff);
+  const canRemind = !subscription && olderWatches.length > 0 &&
+    !(await env.DB.prepare('select 1 from watch_requests where workspace_id = ? limit 1')
+      .bind(workspace.id).first());
   return {
     ok: true,
     emailStatus: { active: Boolean(subscription), sendTiming: subscription?.sendTiming || '',
+      reminderIds: canRemind ? olderWatches.map(row => row.programId) : [],
       readyIds, focusIds, classConflicts, watchOnlyIds, waitingForForm },
     watches: (result.results || []).map(({ eligibilityKey, ...row }) => ({
       ...row, isWatching: Boolean(row.isWatching),
@@ -1845,7 +1860,7 @@ async function saveProgramWatch(env, body) {
       now,
       key || null,
     );
-  await env.DB.batch([
+  const [transition, , history] = await env.DB.batch([
     productEvent(env.DB, workspace.id, body, body.watching ? 'watch_started' : 'watch_stopped', now, {
       program: programId, context: await mutationContext(env, workspace.id, programId, body),
       condition: `coalesce((select is_watching from beta_program_watches
@@ -1853,6 +1868,7 @@ async function saveProgramWatch(env, body) {
       args: [workspace.id, programId, body.watching ? 1 : 0],
     }),
     watch,
+    env.DB.prepare('select 1 from watch_requests where workspace_id=? limit 1').bind(workspace.id),
   ]);
 
   if (body.watching) {
@@ -1885,7 +1901,9 @@ async function saveProgramWatch(env, body) {
       .run();
   }
 
-  return { ok: true, programId, watching: body.watching, updatedAt: now };
+  // A Watch never grants consent. Do not prompt on retries or after an opt-out.
+  const offerEmailSetup = body.watching && transition.meta?.changes === 1 && history.results?.length === 0;
+  return { ok: true, programId, watching: body.watching, updatedAt: now, offerEmailSetup };
 }
 
 async function findWorkspaceByAccessCode(env, value) {
@@ -2578,6 +2596,7 @@ async function getBetaAnalyticsSummary(env) {
     outreach,
     overview,
     engagement,
+    setupPaths,
   ] = await Promise.all([
     env.DB.prepare(
       `select
@@ -2713,6 +2732,7 @@ async function getBetaAnalyticsSummary(env) {
     getInvitationOutreach(env),
     executiveMetrics(env.DB, now),
     engagementMetrics(env.DB, now),
+    setupMetrics(env.DB, since30Days),
   ]);
 
   return {
@@ -2721,6 +2741,7 @@ async function getBetaAnalyticsSummary(env) {
     windowStartedAt: since30Days,
     overview,
     engagement,
+    setupPaths,
     periodDays: 30,
     workspaces: {
       total: Number(workspaceTotals?.total || 0),
@@ -11570,6 +11591,7 @@ function normalizeWorkspaceState(value) {
     onboardingProgress: {
       welcomePending: onboardingProgress.welcomePending === true,
       browseWithoutAlerts: onboardingProgress.browseWithoutAlerts === true,
+      watchReminderDismissed: onboardingProgress.watchReminderDismissed === true,
       browsed: Boolean(onboardingProgress.browsed),
       saved: Boolean(onboardingProgress.saved),
       focused: Boolean(onboardingProgress.focused),

@@ -25,7 +25,7 @@
 .welcome-intro li {display:flex;align-items:center;gap:10px}
 .welcome-intro li svg {flex:none;padding:3px;border-radius:50%;color:#076f81;background:#c1e9ed;stroke-width:3}
 .welcome-form {display:flex;flex-direction:column;justify-content:center}
-.welcome-form h2 {font-size:28px}
+.welcome-form h2 {font-size:28px;overflow-wrap:anywhere}
 .welcome-form p {margin:8px 0 0;line-height:1.55;font-size:14px;color:#526279}
 .welcome-form fieldset {display:grid;gap:15px;min-width:0;border:0;padding:0;margin:21px 0 8px;grid-template-columns:minmax(0,1fr)}
 .welcome-form label {display:grid;gap:6px;font-size:14px;font-weight:650;min-width:0}
@@ -57,6 +57,28 @@
 }
 .welcome-page .welcome-action:hover:enabled {background:#05697b}
 .welcome-page .welcome-skip {margin:12px auto -6px;padding:7px 10px;color:#50637b}
+.welcome-form .welcome-later {font-size:12px;text-align:center;margin-top:6px}
+.watch-email-prompt {
+  padding:16px; border:1px solid #b7dfe4; border-radius:14px;
+  color:#15263e; background:linear-gradient(120deg,#edfafa,#f5faff); overflow-wrap:anywhere;
+}
+.watch-email-prompt span,.watch-email-prompt button {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  color:#076578; font-size:13px; font-weight:700;
+}
+.watch-email-prompt span svg {background:#d0eff0;border-radius:50%;padding:3px;stroke-width:3}
+.watch-email-prompt strong {display:block;margin-top:6px;font-size:17px;line-height:1.35}
+.watch-email-prompt p {margin:5px 0 13px;line-height:1.5;color:#425770;font-size:14px}
+.watch-email-prompt footer {display:flex;flex-wrap:wrap;align-items:center;gap:5px 9px}
+.watch-email-prompt button {padding:10px 12px;min-height:42px;background:transparent;border:0;border-radius:10px}
+.watch-email-prompt button:first-child {color:white;background:#08798b}
+.watch-email-prompt button:first-child:hover {background:#055f71}
+.watch-email-prompt button:last-child:hover {text-decoration:underline}
+.watch-email-prompt button:focus-visible {outline:3px solid #08798b;outline-offset:3px}
+.watch-reminder {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 20px}
+.watch-reminder > div {flex:1 1 380px;min-width:0}
+.watch-reminder strong {margin:0}
+.watch-reminder p {margin:3px 0 0}
 .welcome-page .welcome-exit {position:absolute;top:100%;right:4px;padding:11px 0;color:#50637b;font-weight:500;font-size:13px}
 .welcome-page button:not(.welcome-action):hover {text-decoration:underline}
 .welcome-page button:disabled {opacity:.55;cursor:default;box-shadow:none}
@@ -81,6 +103,11 @@
   .welcome-form input,.welcome-form select {font-size:16px}
 }
 @media (prefers-reduced-motion:no-preference) {
+  .watch-email-prompt {animation:welcome-in .24s ease-out}
+  .watch-email-prompt span svg {animation:welcome-in .22s .12s ease-out both}
+  .welcome-intro li {animation:welcome-in .3s ease-out both}
+  .welcome-intro li:nth-child(2) {animation-delay:.06s}
+  .welcome-intro li:nth-child(n+3) {animation-delay:.12s}
   .welcome-card,.welcome-done {animation:welcome-in .26s ease-out}
   .welcome-plane {animation:welcome-flight .6s cubic-bezier(.18,.76,.28,1) both}
   .welcome-done span {animation:welcome-in .32s ease-out both}

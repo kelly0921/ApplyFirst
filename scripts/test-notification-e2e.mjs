@@ -65,6 +65,7 @@ function lab(t, isCapture = false) {
           first: () => stmt.get(...args) ?? null,
           all: () => ({ results: stmt.all(...args) }),
           run() {
+            if (/^\s*select\b/i.test(sql)) return this.all();
             const { changes, lastInsertRowid } = stmt.run(...args);
             return { meta: { changes, last_row_id: lastInsertRowid } };
           },
@@ -198,6 +199,92 @@ async function verifyMail(l, message, entry) {
   assert.equal((await l.request(invalid)).status, 403);
   return unsubscribe;
 }
+
+test('setup paths deduplicate students, separate skips and errors and require same-flow server activation', async t => {
+  const w = lab(t);
+  w.publish();
+  const learner = w.person('learner');
+  const sessionId = 'setup-session';
+  const visit = (person, path) => {
+    const setupFlow = { path, id: crypto.randomUUID() };
+    return {
+      log: eventName => w.api('/analytics/events', { accessCode: person.accessCode, sessionId, setupFlow, eventName }),
+      activate: () => person.activate({ sessionId, setupFlow }),
+    };
+  };
+  const first = visit(learner, 'onboarding');
+  await first.log('setup_viewed');
+  await first.log('setup_dismissed');
+  const watch = visit(learner, 'watch');
+  await watch.log('prompt_viewed');
+  assert.equal((await watch.log('prompt_viewed')).duplicate, true);
+  await watch.log('setup_reviewed');
+  await watch.log('setup_back');
+  await visit(learner, 'watch').log('prompt_viewed');
+  const reminder = visit(learner, 'returning');
+  await reminder.log('prompt_viewed');
+  await reminder.log('setup_reviewed');
+  await reminder.log('setup_attempted');
+  await reminder.log('setup_failed');
+  assert.equal((await reminder.log('alerts_enabled')).ignored, true);
+  const failed = visit(w.person('retry'), 'returning');
+  await failed.log('prompt_viewed');
+  await failed.log('setup_conflict');
+  const silent = w.person('silent');
+  await visit(silent, 'watch').log('prompt_viewed');
+  await silent.activate({ sessionId });
+  await visit(w.person('staff'), 'watch').log('prompt_viewed');
+  w.run("update beta_access_workspaces set tester_segment='other' where id='staff'");
+  await visit(w.person('old'), 'watch').log('prompt_viewed');
+  w.run("update beta_product_events set occurred_at=? where workspace_id='old'", iso(-31));
+  assert.equal((await w.api('/analytics/summary')).setupPaths.returning.activated, 0);
+  await reminder.activate();
+  const { setupPaths: paths } = await w.api('/analytics/summary');
+  assert.equal(paths.onboarding.dismissed, 1);
+  assert.equal(paths.onboarding.activated, 0);
+  assert.equal(paths.watch.viewed, 2);
+  assert.equal(paths.watch.backed, 1);
+  assert.equal(paths.watch.viewOnly, 1);
+  assert.equal(paths.watch.activated, 0);
+  assert.equal(paths.returning.failed, 1);
+  assert.equal(paths.returning.activated, 1);
+  assert.equal(paths.returning.attempted, 2);
+  assert.equal(paths.returning.reviewed, 2);
+});
+
+test('returning reminder requires a day-old current Watch and no subscription history', async t => {
+  const w = lab(t);
+  const user = w.person('returning');
+  const ids = async () => (await user.status()).emailStatus.reminderIds;
+  await user.watch();
+  assert.deepEqual(await ids(), []);
+  w.run('update beta_program_watches set started_at=?', iso(-2));
+  assert.deepEqual(await ids(), [program]);
+  await user.watch(false);
+  assert.deepEqual(await ids(), []);
+  await user.watch();
+  assert.deepEqual(await ids(), []);
+  w.run('update beta_program_watches set started_at=?', iso(-2));
+  w.run("insert into watch_requests(id,workspace_id,email) values('r','returning','returning@example.invalid')");
+  assert.deepEqual(await ids(), []);
+  w.run("update watch_requests set status='unsubscribed',unsubscribed_at=? where id='r'",iso());
+  assert.deepEqual(await ids(), []);
+  assert.equal(w.mail.length, 0);
+});
+
+test('only a new Watch without prior subscription history can offer setup, never send', async t => {
+  const w = lab(t);
+  const user = w.person('offer');
+  assert.equal((await user.watch()).offerEmailSetup, true);
+  assert.equal((await user.watch()).offerEmailSetup, false);
+  assert.equal((await user.watch(false)).offerEmailSetup, false);
+  assert.equal(w.one('select count(*) n from watch_requests').n, 0);
+  w.run("insert into watch_requests(id,workspace_id,email) values('r','offer','offer@example.invalid')");
+  assert.equal((await user.watch()).offerEmailSetup, false);
+  w.run("update watch_requests set status='unsubscribed',unsubscribed_at=? where id='r'",iso());
+  assert.equal((await user.watch(true, second)).offerEmailSetup, false);
+  assert.equal(w.mail.length,0);
+});
 
 test('activation and Watch count transitions, including reactivation, without browser receipts', async t => {
   const w = lab(t);
