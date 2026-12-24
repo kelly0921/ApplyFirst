@@ -1,4 +1,5 @@
 import { akunaForms, confirmationKey } from './confirmed-watch.js';
+import { exploreId } from './explore.js';
 
 export const statusLabels = {
   open: 'Open Now',
@@ -229,7 +230,8 @@ export function getMonitoringReadiness(opportunity) {
     missing.push('Last checked date');
   }
 
-  if (!hasActionableWindow && !hasDeadline && !(akunaForms.has(opportunity.id) &&
+  const conditionalExplore = opportunity.id === exploreId && opportunity.requiresConfirmation && opportunity.status === 'watching';
+  if (!conditionalExplore && !hasActionableWindow && !hasDeadline && !(akunaForms.has(opportunity.id) &&
       opportunity.requiresConfirmation && opportunity.status === 'open')) {
     missing.push('Current cycle timing');
   }
@@ -248,7 +250,7 @@ export function getMonitoringReadiness(opportunity) {
   return {
     alertable,
     blockers,
-    status: alertable ? 'Monitoring Ready' : missing.length <= 2 ? 'Needs Setup' : 'Needs Confirmation',
+    status: alertable ? (conditionalExplore ? 'Conditional Watch' : 'Monitoring Ready') : missing.length <= 2 ? 'Needs Setup' : 'Needs Confirmation',
     missing,
   };
 }
@@ -957,24 +959,25 @@ export const opportunities = [
   },
   {
     id: 'microsoft-explore-watch',
+    requiresConfirmation: true,
     name: 'Microsoft Explore',
     organization: 'Microsoft',
     category: 'Discovery Program',
     classYears: ['Freshman', 'Sophomore'],
     timing: 'Summer',
     status: 'watching',
-    confidence: 'medium',
+    confidence: 'high',
     funding: 'Paid program',
-    location: 'Varies by posting',
+    location: 'United States · Onsite requirements vary by posting',
     url: 'https://careers.microsoft.com/v2/global/en/exploremicrosoft',
     previousUrl: '',
-    openDate: 'Watch late summer and early fall postings',
-    deadline: 'Verify current application posting',
+    openDate: '',
+    deadline: '',
     tags: ['Software engineering', 'Big tech', 'Underclassmen'],
     description:
-      'Explore Microsoft is a 12-week U.S. summer internship for first- and second-year students to experience software development, product thinking, and engineering teamwork before later-stage internship recruiting.',
+      'Explore Microsoft is a 12-week US summer internship for first and second year students interested in technology. Interns build software together in small teams. Applicants need introductory computer science and one semester of calculus or equivalent coursework.',
     eligibilitySummary:
-      'First- or second-year full-time bachelor student; technical-discipline interest and Microsoft internship eligibility rules apply.',
+      'For the US program, you must be at least 16 and enrolled full time in the first or second year of a bachelor’s program in the US, Canada or Mexico in the term before the internship. Complete introductory computer science and one semester of calculus or equivalents. Return for at least one full academic term afterward. No classes during the internship or consecutive Microsoft internships. Apply only to your year’s posting.',
     experienceSummary:
       'Students work in pods with other Explore interns, move through product-development phases like design, build, and quality, and receive mentoring, community-building, and networking support.',
     detailBasis:
@@ -984,9 +987,9 @@ export const opportunities = [
     prep:
       'Track Microsoft careers for Explore-specific role titles, prepare a freshman-friendly project story, and verify eligibility before sharing.',
     sourceNote:
-      'Official Microsoft overview confirms Explore is for first- and second-year students and describes the U.S. program as a 12-week summer internship; current application posting and deadline still need cycle verification before alerts.',
-    lastChecked: '2026-12-19',
-    statusReviewedAt: '2026-12-19T04:22:29.008Z',
+      'Microsoft confirms separate first and second year applications. US Watch alerts require a reviewed, live posting for your year. No opening or deadline is confirmed. https://careers.microsoft.com/v2/global/en/internship_eligibility',
+    lastChecked: '2026-12-22',
+    statusReviewedAt: '2026-12-22T21:27:16.000Z',
   },
   {
     id: 'microsoft-discovery-program',

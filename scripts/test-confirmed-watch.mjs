@@ -27,7 +27,7 @@ const env = { DB: { batch: statements => statements.map(stmt => stmt.run()), pre
   };
 } } };
 const reviewed = opportunities.filter(p => p.requiresConfirmation);
-for (const id of ['seo-tech-developer-core', 'microsoft-explore-watch', 'develop-for-good-student-projects',
+for (const id of ['seo-tech-developer-core', 'develop-for-good-student-projects',
   'perplexity-ai-expert-advisor-fellows', 'amazon-future-engineer-scholarship',
   'acm-w-research-conference-scholarships', 'codepath-applied-ai-engineering']) {
   const route = db.prepare('select decision from program_delivery_readiness where program_id=?').get(id);
@@ -41,7 +41,7 @@ assert.ok(ey[0].tags.includes('EXP+'));
 assert.ok(!ey[0].openDate && !ey[0].deadline && !ey[0].applicationUrl);
 assert.equal(db.prepare("select enabled from official_sources where program_id='expedition-ey'").get().enabled, 0);
 assert.equal(db.prepare("select count(*) n from program_delivery_catalog where program_id='expedition-ey' and delivery_enabled=1").get().n, 0);
-assert.equal(reviewed.length, 21);
+assert.equal(reviewed.length, 22);
 for (const p of reviewed) {
   assert.ok(db.prepare(`select 1 from program_delivery_catalog where program_id=?
     and delivery_enabled=1 and verified=1 and monitoring_ready=1`).get(p.id), p.id);
@@ -50,6 +50,12 @@ for (const p of reviewed) {
   const watch = { isWatching: true, confirmationKey: confirmationKey(p.id) };
   const allowed = (r = {}, w = {}, date = '2026-12-19', verified = true) =>
     allowsProgramEmail(program, { ...recipient, ...r }, { ...watch, ...w }, { currentStatusVerified: verified }, date);
+  if (p.id === 'microsoft-explore-watch') {
+    assert.ok(!allowed({ classYear: 'Freshman' }), 'catalog alone cannot establish an Explore opening');
+    assert.equal(p.status, 'watching');
+    assert.ok(!p.openDate && !p.deadline);
+    continue;
+  }
   if (needsLiveForm(p.id)) {
     assert.ok(!allowed(), 'catalog alone cannot confirm a form');
     Object.assign(program, { statusEvidenceType: 'source_check', statusEvidenceAt: '2026-12-18T23:00Z',

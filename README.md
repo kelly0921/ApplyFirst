@@ -374,6 +374,14 @@ curl -X POST "https://applyfirst-watch.YOUR-SUBDOMAIN.workers.dev/watch/discover
   -d "{\"status\":\"accepted\",\"reviewNote\":\"Official current-cycle page.\"}"
 ```
 
+### Microsoft Explore conditional Watch
+
+Keep the [Explore overview](https://careers.microsoft.com/v2/global/en/exploremicrosoft) as the monitored source. After a catalog reseed the Worker searches for separate US first and second year postings weekly, or daily in August through October. These months control search frequency only.
+
+Before accepting a candidate in Review, compare the exact job with the [Microsoft eligibility rules](https://careers.microsoft.com/v2/global/en/internship_eligibility). Check the year, US location, summer cycle, coursework, enrollment, return term and any additional restrictions. If requirements change, update the confirmation text and version before approving. Approval preserves the overview and lasts up to 14 days. The Worker requires a single matching JobPosting with a job ID, employer, location, cycle, year group, posting date, future expiry and a visible Apply now control. Missing evidence, ambiguous pages or redirects keep email on hold.
+
+Only the scheduled Watch path can alert a student. It checks the posting again before delivery and requires active email consent, a matching subscription year and explicit confirmation for that year. Older Watches need reconfirmation. The Summer 2027 gate stops June 1, 2027 UTC as an internal safeguard. Microsoft has not published this as an application deadline. For a new cycle, review the official requirements and update the cycle, key, cutoff and tests together.
+
 ### Weekly new-program radar
 
 Applied AI Experience covers paid implementation and advisor fellowships, forward-deployed work, sponsored industry projects, small-business adoption and nonprofit AI projects. Reviewers should identify the organizational partner, what participants build or deploy, evidence they can show afterward, and the training, mentorship, pay or industry access provided. Exclude ordinary jobs, standalone classes, certificates, webinars, affiliate marketing and promotional ambassador roles. Keep unverified leads in the research queue. Use Core for student or early-career programs and the existing reference scope (All Records) for broader audiences.

@@ -7,6 +7,8 @@ import {
 } from './beta-metrics.js';
 import { saveWaitlistRequest } from './applyfirst-capture-worker.js';
 import { opportunities } from '../src/opportunities.js';
+import { explorePosting } from './explore-postings.js';
+import { exploreId, exploreYear, exploreKey, exploreCycle, exploreHours, nextExploreCheck, exploreJobUrl } from '../src/explore.js';
 import {
   akunaForms, akunaSessions, allowsProgramEmail, confirmationKey, hasLiveForm,
   headstartId, intakeAcceptsAlerts, needsLiveForm, timingConfirmationKey,
@@ -1798,6 +1800,11 @@ async function getProgramWatches(env, credential) {
   const canRemind = !subscription && olderWatches.length > 0 &&
     !(await env.DB.prepare('select 1 from watch_requests where workspace_id = ? limit 1')
       .bind(workspace.id).first());
+  const exploreWatch = result.results?.find(row => row.programId === exploreId && row.isWatching);
+  if (exploreWatch && subscription && (!exploreKey(subscription.classYear) ||
+      exploreWatch.eligibilityKey !== exploreKey(subscription.classYear))) {
+    if (!classConflicts.includes(exploreId)) classConflicts.push(exploreId);
+  }
   return {
     ok: true,
     emailStatus: { active: Boolean(subscription), sendTiming: subscription?.sendTiming || '',
@@ -1805,8 +1812,9 @@ async function getProgramWatches(env, credential) {
       readyIds, focusIds, classConflicts, watchOnlyIds, waitingForForm },
     watches: (result.results || []).map(({ eligibilityKey, ...row }) => ({
       ...row, isWatching: Boolean(row.isWatching),
-      confirmed: Boolean(row.isWatching && eligibilityKey &&
-        eligibilityKey === (confirmationKey(row.programId) || timingConfirmationKey(row.programId))),
+      confirmedYear: row.programId === exploreId && row.isWatching ? exploreYear(eligibilityKey) : undefined,
+      confirmed: Boolean(row.isWatching && eligibilityKey && (row.programId === exploreId ?
+        exploreYear(eligibilityKey) : eligibilityKey === (confirmationKey(row.programId) || timingConfirmationKey(row.programId)))),
     })),
   };
 }
@@ -1820,7 +1828,12 @@ async function saveProgramWatch(env, body) {
   }
 
   const timingKey = timingConfirmationKey(programId);
-  const key = body.watching && (confirmationKey(programId) || (body.eligibilityKey === timingKey ? timingKey : ''));
+  const isExplore = programId === exploreId;
+  if (body.watching && isExplore && (!exploreYear(body.eligibilityKey) || !intakeAcceptsAlerts(programId))) {
+    throw httpError(400, 'Confirm your current Explore year and eligibility before watching.');
+  }
+  const key = body.watching && (isExplore ? body.eligibilityKey :
+    confirmationKey(programId) || (body.eligibilityKey === timingKey ? timingKey : ''));
   if (key && body.eligibilityKey !== key) {
     throw httpError(400, 'Confirm the current program requirements before watching.');
   }
@@ -4730,8 +4743,10 @@ function calculateSourceScheduleAfterCheck({ source, detectedStatus, analysis, c
     const checkAt = Date.parse('2027-01-12T17:00:00Z');
     if (checkedDate < checkAt) intervalHours = Math.min(intervalHours, (checkAt - checkedDate) / 3600000);
   }
-  const nextCheckAt = addHours(checkedDate, intervalHours).toISOString();
-  const nextDiscoveryAt = getNextDiscoveryAt(profile, currentPhase, checkedDate);
+  const explore = source.program_id === exploreId;
+  if (explore && !errorMessage) intervalHours = exploreHours(checkedDate);
+  const nextCheckAt = explore && !errorMessage ? nextExploreCheck(checkedDate) : addHours(checkedDate, intervalHours).toISOString();
+  const nextDiscoveryAt = explore ? source.next_discovery_at || null : getNextDiscoveryAt(profile, currentPhase, checkedDate);
   const scheduleNote = buildScheduleNote(profile, {
     phase: currentPhase,
     detectedStatus,
@@ -4788,7 +4803,8 @@ async function upsertSourceScheduleAfterCheck(env, schedule) {
       discovery_queries_json = excluded.discovery_queries_json,
       current_phase = excluded.current_phase,
       next_check_at = excluded.next_check_at,
-      next_discovery_at = excluded.next_discovery_at,
+      next_discovery_at = case when excluded.program_id='microsoft-explore-watch'
+        then source_schedule_profiles.next_discovery_at else excluded.next_discovery_at end,
       schedule_note = excluded.schedule_note,
       updated_at = excluded.updated_at`,
   )
@@ -4834,7 +4850,7 @@ async function getDiscoveryQueue(env, url) {
     'official_sources.enabled = 1',
     `(source_schedule_profiles.source_volatility = 'moving_cycle_page'
       or coalesce(official_sources.last_error_message, '') != '')`,
-    "source_schedule_profiles.current_phase in ('warmup', 'active', 'unknown')",
+    "(source_schedule_profiles.current_phase in ('warmup', 'active', 'unknown') or official_sources.program_id='microsoft-explore-watch')",
   ];
   const bindings = [];
 
@@ -4947,7 +4963,7 @@ function formatDiscoveryQueueItem(row) {
     sourceVolatility: row.sourceVolatility,
     currentPhase: row.currentPhase,
     nextDiscoveryAt: row.nextDiscoveryAt,
-    discoveryCheckIntervalHours: positiveNumber(row.discoveryCheckIntervalHours, 72),
+    discoveryCheckIntervalHours: row.programId === exploreId ? exploreHours(new Date()) : positiveNumber(row.discoveryCheckIntervalHours, 72),
     activeWatchCount,
     pendingCandidateCount,
     sourceError: cleanString(row.sourceError, 500),
@@ -5237,7 +5253,7 @@ async function runDiscoverySearch(env, body = {}) {
 }
 
 async function advanceDiscoverySchedule(env, item, searchedAt, hadError) {
-  const nextDiscoveryAt = calculateNextDiscoverySearchAt(
+  const nextDiscoveryAt = item.programId === exploreId && !hadError ? nextExploreCheck(searchedAt) : calculateNextDiscoverySearchAt(
     searchedAt,
     item.discoveryCheckIntervalHours,
     hadError,
@@ -5470,6 +5486,11 @@ function evaluateDiscoverySearchResult(item, result, seenCandidateUrls = new Set
   }
 
   const text = buildDiscoverySearchText(result);
+  if (item.programId === exploreId && !exploreJobUrl(candidateUrl)) {
+    return buildDiscoveryEvaluation(result, {
+      filter: 'invalid_url', reason: 'Explore needs an exact Microsoft job URL.', candidateHost, candidateKey,
+    });
+  }
   const hostMatch = getDiscoveryHostMatch(item, candidateUrl);
   const hasContext = DISCOVERY_CONTEXT_PATTERN.test(text);
 
@@ -6418,6 +6439,42 @@ async function upsertDiscoveryCandidate(env, input = {}) {
   };
 }
 
+async function liveExplorePosting(env, url, now) {
+  if (!exploreJobUrl(url) || !intakeAcceptsAlerts(exploreId, now)) return null;
+  try {
+    const response = await fetchWithSourceTimeout(url, env, 'text/html', 'error');
+    if (response.status !== 200 || response.redirected || !response.headers.get('content-type')?.includes('text/html')) return null;
+    return explorePosting(url, await readTextWithLimit(response, MAX_SOURCE_BYTES), now);
+  } catch {
+    return null;
+  }
+}
+
+// Approval is per requisition. Revalidate the exact page once per delivery run,
+// including dry runs. A missing, expired or changed track cannot inherit approval.
+async function verifiedExploreTracks(env, now) {
+  const { results } = await env.DB.prepare(
+    `select candidate_url as url, review_note as approval, reviewed_at as reviewed
+     from discovery_candidates where program_id=? and status='accepted'
+       and julianday(reviewed_at) between julianday(?) - 14 and julianday(?)
+     order by reviewed_at desc limit 6`
+  ).bind(exploreId, now, now).all();
+  const tracks = new Map();
+  for (const row of results) {
+    const year = exploreYear(row.approval);
+    if (!year || tracks.has(year)) continue;
+    const live = await liveExplorePosting(env, row.url, now);
+    tracks.set(year, live?.year === year ? {
+      exploreYear: year, exploreUntil: live.until, cycleLabel: exploreCycle,
+      programName: 'Microsoft Explore · ' + year, classYears: [year], officialUrl: row.url,
+      status: 'open', confidence: 'high', latestResult: 'Verified application form',
+      statusEvidenceType: 'source_check', statusEvidenceAt: now, statusChangedAt: row.reviewed,
+      statusReviewDecision: 'Alert Candidate', openDate: '', deadline: '', curatedDeadline: '',
+    } : null);
+  }
+  return tracks;
+}
+
 async function reviewDiscoveryCandidate(env, candidateId, body) {
   const status = cleanString(body.status || body.decision, 80);
   const allowedStatuses = new Set(['accepted', 'rejected', 'needs_review', 'pending_review']);
@@ -6440,6 +6497,13 @@ async function reviewDiscoveryCandidate(env, candidateId, body) {
   }
 
   const now = new Date().toISOString();
+  const explore = candidate.program_id === exploreId;
+  let reviewNote = cleanString(body.reviewNote || body.note, 500);
+  if (explore && status === 'accepted') {
+    const live = await liveExplorePosting(env, candidate.candidate_url, now);
+    if (!live) throw httpError(400, 'Cannot verify a live US Explore application, year and cycle. Keep this posting in review.');
+    reviewNote = exploreKey(live.year);
+  }
   await env.DB.prepare(
     `update discovery_candidates
      set status = ?,
@@ -6451,7 +6515,7 @@ async function reviewDiscoveryCandidate(env, candidateId, body) {
   )
     .bind(
       status,
-      cleanString(body.reviewNote || body.note, 500),
+      reviewNote,
       cleanString(body.reviewedBy || 'maintainer', 120),
       now,
       now,
@@ -6461,7 +6525,7 @@ async function reviewDiscoveryCandidate(env, candidateId, body) {
 
   let officialSourceUpdated = false;
 
-  if (status === 'accepted' && body.applyToOfficialSource !== false) {
+  if (!explore && status === 'accepted' && body.applyToOfficialSource !== false) {
     await env.DB.prepare(
       `update official_sources
        set previous_url = url,
@@ -6928,7 +6992,7 @@ async function getWatchStatus(env) {
     getEnabledScheduleCount(env, `next_check_at is null or next_check_at = '' or next_check_at <= '${now}'`),
     getEnabledScheduleCount(
       env,
-      `source_volatility = 'moving_cycle_page' and current_phase in ('warmup', 'active', 'unknown') and (next_discovery_at is null or next_discovery_at = '' or next_discovery_at <= '${now}')`,
+      `source_volatility = 'moving_cycle_page' and (current_phase in ('warmup', 'active', 'unknown') or official_sources.program_id='microsoft-explore-watch') and (next_discovery_at is null or next_discovery_at = '' or next_discovery_at <= '${now}')`,
     ),
     getCount(env, 'alert_candidates', "status = 'pending_review'"),
     getCount(env, 'alert_candidates', "status in ('auto_ready', 'auto_sent')"),
@@ -7213,7 +7277,7 @@ async function getReadinessQueue(env) {
       end as isDue,
       case
         when source_schedule_profiles.source_volatility = 'moving_cycle_page'
-          and source_schedule_profiles.current_phase in ('warmup', 'active', 'unknown')
+          and (source_schedule_profiles.current_phase in ('warmup', 'active', 'unknown') or official_sources.program_id='microsoft-explore-watch')
           and (
             source_schedule_profiles.next_discovery_at is null
             or source_schedule_profiles.next_discovery_at = ''
@@ -7302,7 +7366,9 @@ function buildReadinessItem(row) {
   const blocked = ['open', 'deadline', 'open_review'].includes(row.alertStatus) &&
     row.deliveryRoute && !['ready', 'watch_only'].includes(row.deliveryRoute);
   const state = blocked ? 'Alert Review' : inferReadinessState(row);
-  const action = blocked ? 'Email held. ' + row.deliveryRoute + '.'
+  const action = row.programId === exploreId && row.deliveryRoute === 'ready'
+    ? 'Conditional Watch only. Review each US Explore posting separately. The program overview cannot trigger delivery.'
+    : blocked ? 'Email held. ' + row.deliveryRoute + '.'
     : row.deliveryRoute === 'watch_only' ? 'Verified opening for explicit Watches only. Review the dates before enabling Focus.'
     : getReadinessAction(state, row);
 
@@ -7524,6 +7590,7 @@ async function runProactiveDelivery(env, options = {}) {
   }
 
   const inputs = await getProactiveDeliveryInputs(env, cleanString(options.watchRequestId, 120));
+  let exploreTracks;
   const results = [];
   let eligibleRecipients = 0;
 
@@ -7541,8 +7608,18 @@ async function runProactiveDelivery(env, options = {}) {
     let recipientHasEligibleDelivery = false;
     let recipientProducedResult = false;
 
-    for (const program of inputs.programs) {
+    for (const base of inputs.programs) {
+      let program = base;
       const relationship = relationshipByProgram.get(program.programId) || createEmptyDeliveryRelationship();
+      if (program.programId === exploreId) {
+        const year = exploreYear(relationship.confirmationKey);
+        if (!year || !relationship.isWatching || year !== recipient.classYear || !base.verified ||
+            !intakeAcceptsAlerts(exploreId, generatedAt) || base.sourceError || deliveryHold(base)) continue;
+        exploreTracks ??= await verifiedExploreTracks(env, generatedAt);
+        const track = exploreTracks.get(year);
+        if (!track) continue;
+        program = { ...base, ...track };
+      }
       if (deliveryHold(program)) continue;
       const match = matchProgramToFocus(recipient, program);
       const watched = relationship.isWatching === true;
@@ -10105,7 +10182,7 @@ async function fetchOfficialSourceDocument(source, env) {
   };
 }
 
-async function fetchWithSourceTimeout(url, env, accept) {
+async function fetchWithSourceTimeout(url, env, accept, redirect = 'follow') {
   const abortController = new AbortController();
   const timeoutId = setTimeout(
     () => abortController.abort('Official source fetch timed out.'),
@@ -10114,6 +10191,7 @@ async function fetchWithSourceTimeout(url, env, accept) {
 
   try {
     return await fetch(url, {
+      redirect,
       headers: {
         'user-agent': 'ApplyFirstBetaWatcher/0.1 (+https://applyfirst-careers.pages.dev)',
         accept,

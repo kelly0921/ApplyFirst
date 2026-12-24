@@ -369,7 +369,7 @@ function formatJsonLdLocation(value) {
   return labels.length ? `Location ${labels.join(' / ')}.` : '';
 }
 
-function extractJsonLdObjects(sourceText) {
+export function extractJsonLdObjects(sourceText) {
   const objects = [];
   const pattern = /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
 

@@ -1,3 +1,5 @@
+import { exploreId, exploreKey, exploreCycle, exploreJobUrl } from './explore.js';
+
 // These intakes have requirements a Focus profile cannot establish. Change
 // the confirmation version when requirements change. Times are exclusive
 // delivery stops, not advertised deadlines. For date-only deadlines stop
@@ -15,6 +17,7 @@ export const headstartId = 'headstart-fellowship-watch';
 export const needsLiveForm = id => id === headstartId || akunaForms.has(id);
 
 const stops = new Map([
+  [exploreId, '2027-06-01'], // Conservative review stop, not a published deadline.
   [headstartId, '2026-12-28T04:59Z'],
   // Session starts bound delivery even if the undated forms stay online.
   [akunaSessions[1], '2027-05-24'],
@@ -60,7 +63,11 @@ export function hasLiveForm(program, now = Date.now()) {
 
 export function allowsProgramEmail(program, recipient, relationship, copyState, now) {
   if (needsLiveForm(program.programId) && (!hasLiveForm(program, now) || relationship.sessionConflict)) return false;
-  const key = program.deliveryRoute === 'watch_only'
+  const explore = program.programId === exploreId;
+  if (explore && (!exploreKey(recipient.classYear) || recipient.classYear !== program.exploreYear ||
+      program.cycleLabel !== exploreCycle || !exploreJobUrl(program.officialUrl) ||
+      !hasLiveForm(program, now) || !(Date.parse(program.exploreUntil) > new Date(now).getTime()))) return false;
+  const key = explore ? exploreKey(recipient.classYear) : program.deliveryRoute === 'watch_only'
     ? timingConfirmationKey(program.programId) : confirmationKey(program.programId);
   if (!key) return true;
   const year = recipient.classYear?.trim().toLowerCase();

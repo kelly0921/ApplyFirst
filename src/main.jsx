@@ -7,6 +7,7 @@ import { MetricExplorer, MetricBar, MonitoringOverview, ProgramRanking } from '.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { akunaSessions, confirmationKey, timingConfirmationKey } from './confirmed-watch.js';
+import { exploreId, exploreKey, exploreCycle } from './explore.js';
 import { canOfferWatchEmail, programNotice, timingDescription } from './notification-status.js';
 import { matchProgramToFocus } from '../workers/proactive-delivery.js';
 import './styles.css';
@@ -954,7 +955,9 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   const refreshWatches = () => setWatchRevision(value => value + 1);
   const [watchMutationState, setWatchMutationState] = useState({});
   const [watchIntentProgramIds, setWatchIntentProgramIds] = useState([]);
-  const [confirmedWatches, setConfirmedWatches] = useState({});
+  const [watchConfirmations, setConfirmedWatches] = useState({});
+  const confirmedWatches = { ...watchConfirmations, [exploreId]:
+    Boolean(exploreKey(alertPrefs.classYear)) && watchConfirmations[exploreId] === alertPrefs.classYear };
   const [lastSavedId, setLastSavedId] = useState(null);
   const [workspaceSyncState, setWorkspaceSyncState] = useState('idle');
   const [workspaceSyncError, setWorkspaceSyncError] = useState('');
@@ -1543,7 +1546,8 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
         const watches = Array.isArray(payload.watches) ? payload.watches : [];
         initialReminderIds.current ??= onboardingProgress.welcomePending ? [] : payload.emailStatus?.reminderIds ?? [];
         setEmailStatus(payload.emailStatus ?? null);
-        setConfirmedWatches(Object.fromEntries(watches.map(watch => [watch.programId, watch.confirmed])));
+        setConfirmedWatches(Object.fromEntries(watches.map(watch => [watch.programId,
+          watch.programId === exploreId ? watch.confirmedYear : watch.confirmed])));
         setWatchIntentProgramIds(watches.filter(watch => watch.isWatching).map(watch => watch.programId));
         setProgramWatchState('loaded');
       })
@@ -1910,15 +1914,26 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       }
     }
     const opportunity = opportunityRecords.find((item) => item.id === id);
-    const eligibilityKey = watching && opportunity
-      ? confirmationKey(id) || (canUseLiveTiming(opportunity) || emailStatus?.watchOnlyIds?.includes(id)
-        ? timingConfirmationKey(id) : '') : '';
+    let eligibilityKey = '';
+    if (watching && opportunity) {
+      eligibilityKey = id === exploreId ? exploreKey(alertPrefs.classYear) : confirmationKey(id);
+      if (!eligibilityKey && id !== exploreId && (canUseLiveTiming(opportunity) || emailStatus?.watchOnlyIds?.includes(id))) {
+        eligibilityKey = timingConfirmationKey(id);
+      }
+    }
+    if (watching && id === exploreId && !eligibilityKey) {
+      if (window.confirm('Explore requires Freshman or Sophomore in the term before the internship. Open My Focus to review your class year? Your saved programs and Watches will stay in place.')) {
+        setActiveView('alerts');
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
+      return false;
+    }
     if (eligibilityKey) {
       if (!canSyncWorkspace) {
         window.alert('Sign in with your access code to confirm eligibility and watch this program.');
         return false;
       }
-      const terms = [opportunity.name, opportunity.eligibilitySummary, opportunity.location,
+      const terms = [opportunity.name, id === exploreId && `${exploreCycle} · US · ${alertPrefs.classYear} only. Alerts require a verified opening for this track.`, opportunity.eligibilitySummary, opportunity.location,
         opportunity.programDuration, opportunity.weeklyCommitment].filter(Boolean).join('\n\n');
       if (!window.confirm(terms + '\n\nSelect OK to confirm you meet these requirements and want email alerts for this program. You also need an active email setup.')) return false;
     }
@@ -1951,7 +1966,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
           throw new Error('Watch change was not confirmed.');
         }
         setWatchMutationState((current) => ({ ...current, [id]: 'saved' }));
-        setConfirmedWatches(current => ({ ...current, [id]: Boolean(eligibilityKey) }));
+        setConfirmedWatches(current => ({ ...current, [id]: id === exploreId && watching ? alertPrefs.classYear : Boolean(eligibilityKey) }));
         if (watching && !wasWatching && receipt.offerEmailSetup && !offerDismissed.current) {
           setWatchOffer({ id, name: getOpportunityDisplayTitle(opportunity) });
         }
@@ -3633,7 +3648,9 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
     if (
       statusValue === 'accepted' &&
       !window.confirm(
-        `Accept this URL for ${candidate.programName || candidate.program_id}? This will replace the monitored source and queue an immediate source check.`,
+        candidate.program_id === exploreId
+          ? 'Have you verified the US Summer 2027 Explore opening, class year and application requirements? This approves only this posting for live checks. The overview will stay monitored.'
+          : `Accept this URL for ${candidate.programName || candidate.program_id}? This will replace the monitored source and queue an immediate source check.`,
       )
     ) {
       return;
@@ -5527,7 +5544,7 @@ function DiscoveryCandidateReviewPanel({ candidates, loading, onReviewCandidate 
                 </ul>
                 <div className="maintainer-actions">
                   <button type="button" onClick={() => onReviewCandidate(candidate, 'accepted')} disabled={loading}>
-                    Accept & Queue Check
+                    {candidate.program_id === exploreId ? 'Verify Explore posting' : 'Accept & Queue Check'}
                   </button>
                   <button type="button" onClick={() => onReviewCandidate(candidate, 'rejected')} disabled={loading}>
                     Reject URL
@@ -8707,6 +8724,13 @@ function uniqueOpportunitiesById(items) {
 
 function getStudentSourceStatus(opportunity, verificationState, readiness) {
   const lastChecked = opportunity.lastChecked ? `Last checked ${opportunity.lastChecked}.` : 'No recent source check is saved yet.';
+
+  if (opportunity.id === exploreId && readiness.alertable) {
+    return {
+      tone: 'confirmed', label: 'Program confirmed', summary: 'Conditional Watch',
+      description: `${lastChecked} Microsoft lists separate first and second year applications. Email waits for a verified US opening for your confirmed year.`,
+    };
+  }
 
   if (verificationState === 'verified' && readiness.alertable) {
     return {

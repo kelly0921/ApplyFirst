@@ -1,9 +1,11 @@
 import { intakeAcceptsAlerts } from './confirmed-watch.js';
+import { exploreId, exploreKey } from './explore.js';
 import { canUseLiveTiming, getMonitoringReadiness } from './opportunities.js';
 import { evaluateStudentDelivery, inferProgramCycleKey, matchProgramToFocus } from '../workers/proactive-delivery.js';
 
 export function canOfferWatchEmail(program, email, confirmed, prefs, evidence, attempts) {
   if (email?.active !== false || !email.readyIds?.includes(program.id)) return false;
+  if (program.id === exploreId && !exploreKey(prefs.classYear)) return false;
   if (prefs.classYear && program.classYears?.length && !matchProgramToFocus(prefs, program).classMatch) return false;
   if (programNotice(program, email, true, confirmed, evidence, attempts).action !== 'activate') return false;
   if (email.classConflicts?.includes(program.id) || email.waitingForForm?.includes(program.id)) return false;
@@ -50,6 +52,10 @@ export function programNotice(program, email, watched, confirmed, evidence, atte
     return result('Watch required', 'Watch and confirm eligibility to request alerts. My Focus excludes this program.');
   }
   if (!email) return result('Email unverified', 'We could not verify your email settings.', 'settings');
+  if (id === exploreId && watched && confirmed) {
+    if (!email.active) return result('Email off', 'Activate email for future verified US Explore openings for your confirmed year.', 'activate');
+    if (email.classConflicts.includes(id)) return result('Check your class year', 'Your active email settings must match the year you confirmed.', 'settings');
+  }
   if (!email.active) return result('Email off', watched
     ? 'Your Watch is saved. Activate email to receive updates.'
     : 'Activate email for My Focus recommendations and Watch alerts.', 'activate');
@@ -64,6 +70,8 @@ export function programNotice(program, email, watched, confirmed, evidence, atte
       ? 'You already recorded an application. Repeat opening alerts are suppressed.'
       : 'Your eligibility feedback excludes this opening.');
   }
+  if (id === exploreId && watched) return result('Conditional Watch',
+    'Only a verified US Summer 2027 opening for your confirmed year can trigger email.', 'settings');
   if (watched && liveOpening) return result('Watch email on',
     'Only verified new openings qualify. Deadline reminders need separately reviewed dates.', 'settings');
   if (watched) return result('Watch email on',

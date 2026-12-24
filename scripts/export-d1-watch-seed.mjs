@@ -65,6 +65,11 @@ ${createOfficialSourceStatements(rows)}
 
 ${createScheduleProfileStatements(rows)}
 
+-- Bring the former monthly Explore check forward once, preserving earlier due dates.
+update source_schedule_profiles set next_check_at = null
+where program_id = 'microsoft-explore-watch' and julianday(next_check_at) >
+  julianday('now') + case when strftime('%m','now') between '08' and '10' then 1 else 7 end;
+
 ${createDeliveryCatalogStatements(rows)}
 
 ${createRemovedSourceCleanupStatement(rows)}
@@ -505,18 +510,16 @@ function createVerifiedScheduleOverrides() {
       lastKnownOpenAt: null,
       activeLeadDays: 120,
       activeCheckIntervalHours: 24,
-      warmupCheckIntervalHours: 72,
-      dormantCheckIntervalDays: 30,
-      discoveryCheckIntervalHours: 48,
+      warmupCheckIntervalHours: 168,
+      dormantCheckIntervalDays: 7,
+      discoveryCheckIntervalHours: 168,
       sourceVolatility: 'moving_cycle_page',
       discoveryQueries: [
-        createDiscoveryQuery('current_cycle_application', 'site:jobs.careers.microsoft.com "Explore Microsoft" internship 2027', 'Find the current application posting if Microsoft publishes it on jobs.careers.microsoft.com.'),
-        createDiscoveryQuery('official_virtual_event', 'site:careers.microsoft.com/v2/global/en/virtualevents "Microsoft Explore program info session"', 'Find an official Explore webinar or recruiting session; keep it in maintainer review until its date and audience are current.'),
-        createDiscoveryQuery('official_program_page', 'site:careers.microsoft.com/v2/global/en/exploremicrosoft "Explore Microsoft" "first-year"', 'Verify the stable Explore program page.'),
-        createDiscoveryQuery('current_cycle_deadline', '"Microsoft Explore" "application" "deadline" 2027', 'Find current-cycle deadline language.'),
+        createDiscoveryQuery('explore_first_year', 'site:careers.microsoft.com "Explore" internship "United States" ("first year" OR "first-year" OR freshman)', 'Review the exact US first year application and cycle.'),
+        createDiscoveryQuery('explore_second_year', 'site:careers.microsoft.com "Explore" internship "United States" ("second year" OR "second-year" OR sophomore)', 'Review the exact US second year application and cycle.'),
       ],
       scheduleNote:
-        'Verified program overview, but current posting is seasonal. Start discovery in late summer and check frequently through fall.',
+        'Check each US track daily in August through October and weekly otherwise. These are search estimates only.',
     },
   ],
   [

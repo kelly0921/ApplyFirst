@@ -11,6 +11,8 @@ import capture from '../workers/applyfirst-capture-worker.js';
 import { onRequestPost as deviceBridge } from '../functions/api/device.js';
 import { mergeWorkspaceChanges } from '../src/workspace-api.js';
 import { akunaForms, akunaSessions, confirmationKey, headstartId } from '../src/confirmed-watch.js';
+import { exploreId, exploreKey, nextExploreCheck } from '../src/explore.js';
+import { explorePosting } from '../workers/explore-postings.js';
 
 // Real Worker handlers and migrations. The only external boundaries are
 // simulated source pages, Turnstile and a private in-memory provider.
@@ -199,6 +201,128 @@ async function verifyMail(l, message, entry) {
   assert.equal((await l.request(invalid)).status, 403);
   return unsubscribe;
 }
+
+test('Explore discovery searches both years off season and switches to daily in August', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-24T10:00Z') });
+  const w = lab(t);
+  w.run('update official_sources set enabled=1 where program_id=?', exploreId);
+  w.run("update source_schedule_profiles set current_phase='dormant',next_discovery_at=null where program_id=?", exploreId);
+  const queue = await w.api('/watch/discovery?programId=' + exploreId);
+  assert.deepEqual(queue.discoveryItems[0].discoveryQueries.map(q => q.intent), ['explore_first_year','explore_second_year']);
+  assert.equal(nextExploreCheck('2026-12-01'), '2026-12-08T00:00:00.000Z');
+  assert.equal(nextExploreCheck('2027-07-30'), '2027-08-01T00:00:00.000Z');
+  assert.equal(nextExploreCheck('2027-09-01'), '2027-09-02T00:00:00.000Z');
+  Object.assign(w.env, { AUTO_DISCOVERY_SEARCH_ENABLED:'true', AUTO_DISCOVERY_QUERIES_PER_PROGRAM:'2',
+    DISCOVERY_SEARCH_PROVIDER:'brave', BRAVE_SEARCH_API_KEY:'simulation', AUTO_DISCOVERY_SEARCH_DRY_RUN:'false' });
+  const queries = [];
+  t.mock.method(globalThis,'fetch', async input => {
+    const url = new URL(input);
+    if (url.hostname === 'careers.microsoft.com') return new Response('Senior Software Engineer. Apply now.');
+    assert.equal(url.hostname,'api.search.brave.com');
+    queries.push(url.searchParams.get('q'));
+    return Response.json({web:{results:[{title:'Explore Microsoft Internship',
+      url:'https://apply.careers.microsoft.com/careers/job/'+queries.length}]}});
+  });
+  w.run('update source_schedule_profiles set next_check_at=null where program_id=?',exploreId);
+  await w.cron();
+  assert.equal(queries.length,2);
+  assert.match(queries[0],/first year/);
+  assert.match(queries[1],/second year/);
+  const schedule = () => w.one('select * from source_schedule_profiles where program_id=?', exploreId);
+  assert.equal(schedule().next_discovery_at,iso(7));
+  assert.equal(schedule().next_check_at,iso(7));
+  assert.equal(w.one("select count(*) n from discovery_candidates where status='pending_review'").n,2);
+  await w.cron();
+  assert.equal(queries.length,2);
+  t.mock.timers.setTime(Date.parse('2027-08-04T10:00Z'));
+  await w.cron();
+  assert.equal(queries.length,4);
+  assert.equal(schedule().next_discovery_at,iso(1));
+  assert.equal(schedule().next_check_at,iso(1));
+  assert.equal(w.mail.length,0);
+});
+
+test('Explore requires separate approved, live US postings and matching year consent', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-24T10:00Z') });
+  const w = lab(t);
+  w.run('update official_sources set enabled=1 where program_id=?', exploreId);
+  w.run('update program_delivery_catalog set delivery_enabled=1 where program_id=?', exploreId);
+  const students = [];
+  for (const [name,year,track] of [
+    ['first','Freshman','Freshman'], ['second','Sophomore','Sophomore'],
+    ['wrong','Sophomore','Freshman'], ['broad','All class years','Freshman'],
+    ['focus','Freshman',null], ['silent',null,'Freshman'], ['legacy','Freshman','Freshman'],
+    ['revoked','Freshman','Freshman'],
+  ]) {
+    const user = w.person(name);
+    students.push(user);
+    if (year) await user.activate({classYear:year});
+    assert.equal((await user.status()).emailStatus.focusIds.includes(exploreId),false);
+    if (track) await w.api('/analytics/program-watches',{accessCode:user.accessCode,programId:exploreId,
+      watching:true,eligibilityKey:exploreKey(track)});
+  }
+  assert.equal((await w.request('/analytics/program-watches',{accessCode:students[4].accessCode,
+    programId:exploreId,watching:true,eligibilityKey:confirmationKey(exploreId)})).status,400);
+  assert.equal((await students[0].status()).watches[0].confirmedYear,'Freshman');
+  w.run("update beta_program_watches set eligibility_key=null where workspace_id='legacy'");
+  w.run("update watch_requests set status='unsubscribed', unsubscribed_at=? where workspace_id='revoked'",iso());
+  assert.equal((await students[6].status()).watches[0].confirmed,false);
+  assert.ok((await students[2].status()).emailStatus.classConflicts.includes(exploreId));
+  w.ageProfiles();
+  const fixture = (id,year) => {
+    const url = 'https://apply.careers.microsoft.com/careers/job/'+id;
+    const job = { '@type':'JobPosting', identifier:{value:id}, hiringOrganization:{name:'Microsoft'},
+      jobLocation:{address:{addressCountry:'US'}}, title:'Explore Microsoft Internship '+year+' Year',
+      description:'Summer 2027', datePosted:iso(-1), validThrough:iso(10) };
+    const html = '<script type="application/ld+json">'+JSON.stringify(job)+'</script><button>Apply now</button>';
+    w.pages.set(url,html);
+    return {url,html};
+  };
+  const a = fixture('111','First'), b = fixture('222','Second');
+  for (const html of [a.html.replace('US','IN'),a.html.replace('2027','2026'),
+      a.html.replace('First Year','First Year or Second Year'),a.html.replace('Apply now','Closed'),
+      a.html.replace('First Year','Senior Software Engineer'),a.html.replace(iso(10),iso(-1)),a.html+b.html]) {
+    assert.equal(explorePosting(a.url,html,iso()),null);
+  }
+  assert.equal(explorePosting(a.url.replace('.com/','.com.example.org/'),a.html,iso()),null);
+  const approve = async url => {
+    const {candidate} = await w.api('/watch/discovery/candidates',{programId:exploreId,url});
+    return w.api('/watch/discovery/candidates/'+candidate.id+'/review',{status:'accepted'});
+  };
+  const overview = w.one('select url from official_sources where program_id=?',exploreId).url;
+  const unrelated = 'https://apply.careers.microsoft.com/careers/job/333';
+  w.pages.set(unrelated,'Senior Software Engineer. Apply now.');
+  const {candidate} = await w.api('/watch/discovery/candidates',{programId:exploreId,url:unrelated});
+  assert.equal((await w.request('/watch/discovery/candidates/'+candidate.id+'/review',{status:'accepted'})).status,400);
+  await w.deliver();
+  assert.equal(w.mail.length,0);
+  assert.equal((await approve(a.url)).officialSourceUpdated,false);
+  assert.equal(w.one('select url from official_sources where program_id=?',exploreId).url,overview);
+  w.run('update discovery_candidates set reviewed_at=? where candidate_url=?',iso(-15),a.url);
+  await w.deliver();
+  assert.equal(w.mail.length,0);
+  await approve(a.url);
+  w.pages.set(a.url,a.html.replace('First Year','Second Year'));
+  await w.deliver();
+  assert.equal(w.mail.length,0);
+  w.pages.set(a.url,'Applications closed');
+  await w.deliver();
+  assert.equal(w.mail.length,0);
+  w.pages.set(a.url,a.html);
+  await w.cron();
+  assert.deepEqual(w.mail.map(m=>m.to),['first@example.invalid']);
+  await approve(b.url);
+  await w.deliver();
+  await w.deliver();
+  assert.deepEqual(w.mail.map(m=>m.to),['first@example.invalid','second@example.invalid']);
+  for (const [i,posting] of [a,b].entries()) {
+    const link = w.mail[i].text.match(/https:\/\/[^\s]+\/delivery\/engagement\?[^\s]+/g)
+      .find(value => new URL(value).searchParams.get('action') === 'source_clicked');
+    const response = await w.request(link);
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), posting.url);
+  }
+});
 
 test('setup paths deduplicate students, separate skips and errors and require same-flow server activation', async t => {
   const w = lab(t);
