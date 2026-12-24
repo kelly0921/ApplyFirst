@@ -824,6 +824,9 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   const [liveProgramStatusState, setLiveProgramStatusState] = useState('loading');
   const [selectedId, setSelectedId] = useState(() => getInitialSelectedId());
   const [showInternalTools, setShowInternalTools] = useState(() => isReviewToolsRequested());
+  // Server response only. This is a shortcut, never admin authorization.
+  const [adminShortcut, setAdminShortcut] = useState(false);
+  const canShowConsole = showInternalTools || adminShortcut;
   const [maintainerToken, setMaintainerToken] = useState('');
   const [verificationEdits, setVerificationEdits] = useState(() => {
     try {
@@ -1393,6 +1396,8 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       return;
     }
 
+    setAdminShortcut(false);
+    setMaintainerToken('');
     if (!hasAccess || !activeAccessCode) {
       setWorkspaceSyncState('idle');
       setWorkspaceSyncError('');
@@ -1416,6 +1421,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
         }
 
         const state = workspaceFrom(payload);
+        setAdminShortcut(payload.exists && payload.adminShortcut === true);
         workspaceBase.current = { revision: payload.revision, state };
         setAlertRevision(payload.alertRevision);
         acceptedAlertRevision.current = payload.alertRevision;
@@ -1613,6 +1619,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
         const fresh = await loadBetaWorkspace(baseUrl, activeAccessCode, signupEmail, analyticsSessionIdRef.current);
         if (workspaceBase.current !== previous) return;
         const remote = workspaceFrom(fresh);
+        setAdminShortcut(fresh.exists && fresh.adminShortcut === true);
         if (!fresh.exists && !creating) throw new Error('Workspace is no longer available.');
         if (fresh.revision !== previous.revision || fresh.alertRevision !== alertRevision) {
           // Use the live draft, including clicks made during either network request.
@@ -1666,10 +1673,10 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   };
 
   useEffect(() => {
-    if (!showInternalTools && activeView === 'maintainer') {
+    if (!canShowConsole && activeView === 'maintainer') {
       setActiveView('monitor');
     }
-  }, [activeView, showInternalTools]);
+  }, [activeView, canShowConsole]);
 
   const showWelcome = canSyncWorkspace && !cleanCaptureMode && onboardingProgress.welcomePending &&
     !emailStatus?.active && !betaAlertSetup;
@@ -2250,6 +2257,8 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       return;
     }
     setSignupPrefill(null);
+    setAdminShortcut(false);
+    setMaintainerToken('');
     try {
       storage().removeItem(accessStorageKey);
       storage().removeItem(accessCodeStorageKey);
@@ -2374,6 +2383,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     <div className="app-shell">
       {cleanCaptureMode ? null : (
         <Header
+          adminShortcut={adminShortcut}
           activeView={activeView}
           onViewChange={setActiveView}
           showInternalTools={showInternalTools}
@@ -2393,8 +2403,9 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
             <button type="button" onClick={retryWorkspaceSync}>Retry Sync</button>
           </section>
         ) : null}
-        {activeView === 'maintainer' && showInternalTools ? (
+        {activeView === 'maintainer' && canShowConsole ? (
           <MaintainerReviewConsole
+            openMetrics={adminShortcut && !showInternalTools}
             watchEndpoint={activeWatchEndpoint}
             adminToken={maintainerToken}
             onAdminTokenChange={setMaintainerToken}
@@ -3216,6 +3227,7 @@ function FirstSessionGuide({ progress, savedCount, onBrowse, onFocusSetup, onDis
 }
 
 function Header({
+  adminShortcut,
   activeView,
   onViewChange,
   showInternalTools,
@@ -3224,7 +3236,7 @@ function Header({
   onReturnToLanding,
 }) {
   return (
-    <header className="site-header">
+    <header className={adminShortcut ? 'site-header has-admin' : 'site-header'}>
       <button className="brand" type="button" onClick={() => onViewChange('monitor')} aria-label="ApplyFirst home">
         <ApplyFirstMark />
         <span className="brand-copy">
@@ -3255,7 +3267,7 @@ function Header({
           >
             Suggest Updates
           </button>
-          {showInternalTools ? (
+          {showInternalTools && !adminShortcut ? (
             <button
               className={activeView === 'maintainer' ? 'active' : ''}
               type="button"
@@ -3266,6 +3278,13 @@ function Header({
           ) : null}
         </div>
         <div className="nav-status" aria-label="Additional navigation">
+          {adminShortcut && (
+            <button type="button" className="admin-shortcut"
+              aria-current={activeView === 'maintainer' ? 'page' : undefined}
+              onClick={() => onViewChange('maintainer')}>
+              Admin
+            </button>
+          )}
           {showInternalTools ? <span className="internal-status">Maintainer</span> : null}
           {showReviewToolsToggle ? (
             <button className="internal-tools-toggle" type="button" onClick={onToggleInternalTools}>
@@ -3306,7 +3325,7 @@ function ReviewModeControl({ enabled, onToggle }) {
   );
 }
 
-function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange }) {
+function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange, openMetrics }) {
   const [status, setStatus] = useState(null);
   const [readinessQueue, setReadinessQueue] = useState(null);
   const [reviewHistory, setReviewHistory] = useState(null);
@@ -3429,6 +3448,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
       ]);
 
       setStatus(statusPayload);
+      if (!status && openMetrics) setActiveMaintainerSection('insights');
       setReadinessQueue(readinessPayload);
       setReviewHistory(historyPayload);
       setNewProgramQueue(newProgramPayload);
@@ -3884,9 +3904,10 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
     <section className="maintainer-review-view" aria-label="ApplyFirst maintainer review">
       <section className="maintainer-hero">
         <div>
-          <span>Maintainer Review</span>
-          <h1 className="page-hero-title">Review Sources And Alerts.</h1>
-          <p>Resolve source issues, URL changes, and alerts before students see them.</p>
+          <span>{openMetrics ? 'Admin' : 'Maintainer Review'}</span>
+          <h1 className="page-hero-title">{openMetrics ? 'Admin dashboard' : 'Review Sources And Alerts.'}</h1>
+          <p>{openMetrics ? 'Track student activity, email activation and outreach in Beta Metrics.'
+            : 'Resolve source issues, URL changes, and alerts before students see them.'}</p>
         </div>
         <form
           className="maintainer-access-card"
@@ -3912,7 +3933,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
             <span>{lastRefreshedAt ? `Updated ${formatDateTime(lastRefreshedAt)}` : 'Enter token and press Enter'}</span>
           </div>
           <button type="submit" disabled={!canLoad || loading}>
-            {loading ? 'Loading...' : status ? 'Refresh Queue' : 'Load Queue'}
+            {loading ? 'Loading...' : status ? 'Refresh Queue' : openMetrics ? 'Open Beta Metrics' : 'Load Queue'}
           </button>
         </form>
       </section>
@@ -3921,7 +3942,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
       {actionMessage ? <p className="maintainer-message">{actionMessage}</p> : null}
 
       {!status ? (
-        <MaintainerEmptyState />
+        openMetrics ? null : <MaintainerEmptyState />
       ) : (
         <>
           <MaintainerReviewSummary

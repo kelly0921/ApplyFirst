@@ -1298,6 +1298,33 @@ test('remembered invitation survives a browser restart, never extends 30 days, a
   assert.equal((await w.request('/devices/restore', { device })).status, 403);
 });
 
+test('Admin navigation requires the unique owner and email recovery, never a code or client flag', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { w, user, hash, request, token, load } = recoveryLab(t);
+  const shortcut = async code => (await (await load(code)).json()).adminShortcut;
+  w.env.ADMIN_NAV_RECIPIENT_HASH = hash;
+  const forged = await w.api('/workspace/load', { accessCode: user.accessCode, signupEmail:user.email, adminShortcut:true });
+  assert.equal(forged.adminShortcut, undefined);
+  const manual = await w.api('/devices/code', { accessCode:user.accessCode, remember:true });
+  assert.equal(await shortcut(manual.session), undefined);
+  await request();
+  const temp = await w.api('/recovery/redeem', { token:token() });
+  assert.equal(await shortcut(temp.session), true);
+  assert.equal((await w.request('/analytics/summary', undefined, false)).status, 401);
+  t.mock.timers.tick(61000);
+  await request();
+  const owner = await w.api('/recovery/redeem', { token:token(), remember:true });
+  const restored = await w.api('/devices/restore', { device:owner.device });
+  assert.equal(await shortcut(restored.session), true);
+  delete w.env.ADMIN_NAV_RECIPIENT_HASH;
+  assert.equal(await shortcut(restored.session), undefined);
+  w.env.ADMIN_NAV_RECIPIENT_HASH = createHash('sha256').update('applyfirst-waitlist-email:returning+test@example.invalid').digest('hex');
+  assert.equal(await shortcut(restored.session), undefined);
+  w.env.ADMIN_NAV_RECIPIENT_HASH = hash;
+  w.run("update beta_invitations set status='paused'");
+  assert.equal((await load(restored.session)).status, 403);
+});
+
 test('remembered recovery and manual sessions revoke per device and respect invitation changes', async t => {
   const { w, user, request, token, load } = recoveryLab(t);
   const code = { accessCode: user.accessCode };

@@ -839,7 +839,7 @@ async function linkSession(env, code) {
   const digest = await sessionDigest(code);
   const now = Date.now();
   const tab = await env.DB.prepare(
-    `select d.access_code_hash as hash,t.signup_id as signupId,d.recovery from workspace_tabs t
+    `select d.access_code_hash as hash,t.signup_id as signupId,d.recovery,d.recipient_hash as recipientHash from workspace_tabs t
      join active_workspace_devices d on t.device_hash=d.device_hash
      where t.session_hash=? and t.expires_at>? and d.expires_at>?`,
   ).bind(digest, now, now).first();
@@ -852,7 +852,7 @@ async function linkSession(env, code) {
   ).bind(digest, now).first();
   if (row) return row;
   const recovered = await env.DB.prepare(
-    `select w.access_code_hash as hash from workspace_recovery r
+    `select w.access_code_hash as hash, 1 as recovery, r.recipient_hash as recipientHash from workspace_recovery r
      join recoverable_workspaces w on w.id=r.workspace_id and w.recipient_email_hash=r.recipient_hash
      where r.session_hash=? and r.session_expires_at>?`,
   ).bind(digest, now).first();
@@ -959,6 +959,11 @@ async function getBetaWorkspace(env, code, signupEmail, sessionId) {
     ok: true,
     exists: true,
     workspaceId: row.id,
+    // Only a verified email sign-in, including its remembered device, can
+    // display the shortcut. Admin requests still require WATCH_ADMIN_TOKEN.
+    ...(session?.recovery === 1 && session.recipientHash &&
+      session.recipientHash === invitation.recipientEmailHash &&
+      session.recipientHash === env.ADMIN_NAV_RECIPIENT_HASH && { adminShortcut: true }),
     revision: row.revision,
     alertRevision: row.alert_revision,
     codeLabel: row.code_label,

@@ -3,6 +3,8 @@ dist
 .wrangler/
 .DS_Store
 *.local
+.dev.vars
+.dev.vars.*
 .applyfirst-monitoring-state.json
 data/monitoring-seed.generated.json
 data/monitoring-review.generated.json

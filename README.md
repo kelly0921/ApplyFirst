@@ -374,6 +374,12 @@ curl -X POST "https://applyfirst-watch.YOUR-SUBDOMAIN.workers.dev/watch/discover
   -d "{\"status\":\"accepted\",\"reviewNote\":\"Official current-cycle page.\"}"
 ```
 
+### Owner navigation
+
+Set the Watch Worker secret `ADMIN_NAV_RECIPIENT_HASH` to the existing recipient hash for the owner's primary address. Keep it out of the frontend and source control. The workspace must have one active invitation for that address. Use **Sign in with email** to open it. Remembered devices from that sign-in also show **Admin**. Code-only sessions and onboarding aliases do not.
+
+The shortcut opens Beta Metrics after the usual `WATCH_ADMIN_TOKEN` check. It grants no permissions. If unset, the existing maintainer URL remains available.
+
 ### Microsoft Explore conditional Watch
 
 Keep the [Explore overview](https://careers.microsoft.com/v2/global/en/exploremicrosoft) as the monitored source. After a catalog reseed the Worker searches for separate US first and second year postings weekly, or daily in August through October. These months control search frequency only.
