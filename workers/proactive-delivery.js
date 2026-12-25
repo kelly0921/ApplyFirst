@@ -1,3 +1,4 @@
+import { usableDeadline, deadlineTimestamp } from '../src/application-deadlines.js';
 const DELIVERY_CLASSES = new Set(['act_now', 'prepare', 'discover']);
 const DELIVERY_ENTRY_SOURCES = new Set([
   'manual_library',
@@ -281,7 +282,7 @@ function isCurrentOfficialStatusEvidence(item, now, sourceFetchFailed) {
 function isCurrentDeadlineEvidence(item, now, currentStatusVerified, deadlineValue) {
   if (
     !deadlineValue ||
-    isUnknownDeadlineValue(deadlineValue) ||
+    !usableDeadline(deadlineValue, item.programId || item.id) ||
     isPastExplicitDate(deadlineValue, now)
   ) return false;
 
@@ -306,17 +307,6 @@ function isCurrentDeadlineEvidence(item, now, currentStatusVerified, deadlineVal
       now,
       CURATED_AUDIT_FRESHNESS_DAYS,
     )
-  );
-}
-
-function isUnknownDeadlineValue(value) {
-  const normalized = String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  if (!normalized) return true;
-
-  return (
-    /\bno (?:application |registration )?deadline\b/.test(normalized) ||
-    /\b(?:deadline|close date)\b.{0,48}\b(?:not (?:yet )?(?:confirmed|listed|posted|published|announced|available|provided|known)|has not been (?:confirmed|listed|posted|published|announced)|unknown|tbd|to be announced)\b/.test(normalized) ||
-    /^(?:not confirmed yet|unknown|tbd|to be announced|rolling)$/.test(normalized)
   );
 }
 
@@ -364,26 +354,11 @@ function isRecentEvidence(value, now, maxAgeDays) {
 }
 
 function isPastExplicitDate(value, now) {
-  const text = String(value || '').trim();
-  const match = text.match(
-    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2}),?\s+(20\d{2})\b/i,
-  );
-  if (!match) return false;
-
-  const parsed = Date.parse(`${match[1]} ${match[2]}, ${match[3]} UTC`);
+  const parsed = deadlineTimestamp(value);
   if (!Number.isFinite(parsed) || !Number.isFinite(now)) return false;
   const startOfToday = new Date(now);
   startOfToday.setUTCHours(0, 0, 0, 0);
   return parsed < startOfToday.getTime();
-}
-
-function parseExplicitDeadlineTimestamp(value) {
-  const text = String(value || '').trim();
-  const match = text.match(
-    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2}),?\s+(20\d{2})\b/i,
-  );
-  if (!match) return Number.NaN;
-  return Date.parse(`${match[1]} ${match[2]}, ${match[3]} UTC`);
 }
 
 function toTimestamp(value) {
@@ -529,7 +504,7 @@ function getDeadlineReminderStage(item = {}, options = {}) {
     return '';
   }
 
-  const deadlineAt = parseExplicitDeadlineTimestamp(item.deadline || copyState.timingValue);
+  const deadlineAt = deadlineTimestamp(copyState.timingValue);
   if (!Number.isFinite(now) || !Number.isFinite(deadlineAt)) return '';
 
   const endOfDeadlineDay = deadlineAt + 24 * 60 * 60 * 1000 - 1;
@@ -548,7 +523,7 @@ function getDeadlineDaysRemaining(item = {}, options = {}) {
     return Number.POSITIVE_INFINITY;
   }
 
-  const deadlineAt = parseExplicitDeadlineTimestamp(item.deadline || copyState.timingValue);
+  const deadlineAt = deadlineTimestamp(copyState.timingValue);
   if (!Number.isFinite(now) || !Number.isFinite(deadlineAt)) return Number.POSITIVE_INFINITY;
 
   const endOfDeadlineDay = deadlineAt + 24 * 60 * 60 * 1000 - 1;

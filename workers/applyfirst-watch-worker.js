@@ -1,6 +1,9 @@
+import { canVerifySource, recordVerification, verificationHistory } from './manual-verifications.js';
+import { applicationDateFromText, isListingTiming, openingDateFromText, usableDeadline } from '../src/application-deadlines.js';
 import { admissionsEndpoint, admissionsText, admissionsSignal } from './admissions-source.js';
 import { applicationDeadline, verifyPrepIntake } from './prep-intakes.js';
 import { plannerTrace, writeDecisions, notificationHistory } from './notification-decisions.js';
+import { sourceHealth, cycleHealth } from '../src/source-health.js';
 import { recoveryPolicy, recoverySchedule, sourceHttpError } from './source-recovery.js';
 import { discoveryLog, getQuota, guardedSearch, providerFailure } from './discovery-limits.js';
 import { activationEvents, productEvent, serverEvents, setupContext, setupEvents, trackingId, workspaceEvents } from './product-events.js';
@@ -44,7 +47,7 @@ import {
   buildStructuredSourceRequest,
   buildUnpublishedPostingText,
   extractFramerSearchIndexUrl,
-  extractStructuredJobPostingText,
+  structuredPostingEvidence,
   formatFramerSearchIndexPayload,
   formatStructuredSourcePayload,
 } from './source-adapters.js';
@@ -549,6 +552,15 @@ async function handleRequest(request, env, ctx) {
 
     if (request.method === 'GET' && url.pathname === '/delivery/engagement') {
       return handleProactiveDeliveryEngagement(env, url);
+    }
+
+    if (url.pathname === '/watch/source-verifications') {
+      await requireAdminToken(request, env);
+      if (request.method === 'GET') return jsonResponse(env, await verificationHistory(env.DB, url.searchParams));
+      if (request.method === 'POST') {
+        return jsonResponse(env, await recordVerification(env.DB, await readJson(request, {})), { status: 201 });
+      }
+      throw httpError(405, 'Use GET or POST.');
     }
 
     if (request.method === 'GET' && url.pathname === '/watch/readiness') {
@@ -4594,6 +4606,7 @@ async function checkOfficialSource(env, source, options = {}) {
   let rawText = '';
   let normalizedText = '';
   let verifiedPrep = false;
+  let listingExpiration = '';
   let contentHash = '';
   let errorMessage = '';
   let retryAfter = 0;
@@ -4601,6 +4614,7 @@ async function checkOfficialSource(env, source, options = {}) {
   try {
     const fetchedSource = await fetchOfficialSourceDocument(source, env);
     httpStatus = fetchedSource.httpStatus;
+    listingExpiration = fetchedSource.listingExpiration || '';
     rawText = fetchedSource.rawText;
     normalizedText = fetchedSource.normalizedText.slice(0, MAX_STORED_TEXT);
     if (!normalizedText.trim()) throw new Error('Official source returned an empty page.');
@@ -4726,7 +4740,8 @@ async function checkOfficialSource(env, source, options = {}) {
       changed ? 1 : 0,
       newAlertCandidate ? 1 : 0,
       confirmedOpeningStop(source, normalizedText, analysis, fetchedAt),
-      recovery ? analysis.note + ' Failure ' + recovery.count + '. Next retry ' + recovery.nextCheckAt + '.' : analysis.note,
+      recovery ? analysis.note + ' Failure ' + recovery.count + '. Next retry ' + recovery.nextCheckAt + '.'
+        : analysis.note + (listingExpiration ? ' Listing expiration (metadata only) ' + listingExpiration + '.' : ''),
     )
     .run();
 
@@ -7403,6 +7418,9 @@ async function getReadinessQueue(env) {
       official_sources.last_http_status as lastHttpStatus,
       official_sources.last_error_message as lastErrorMessage,
       official_sources.failure_count as failureCount, official_sources.retry_not_before as retryNotBefore,
+      manual.id as manualRevision, manual.action as manualAction, manual.outcome as manualOutcome,
+      manual.created_at as manualCreatedAt, manual.expires_at as manualExpiresAt,
+      manual.evidence as manualEvidence, manual.url as manualUrl, manual.program_id as manualProgram,
       successful_fetch.last_successful_check_at as lastSuccessfulCheckAt,
       source_schedule_profiles.current_phase as schedulePhase,
       source_schedule_profiles.next_check_at as nextCheckAt,
@@ -7443,6 +7461,8 @@ async function getReadinessQueue(env) {
       on source_schedule_profiles.official_source_id = official_sources.id
     left join program_alert_states
       on program_alert_states.program_id = official_sources.program_id
+    left join manual_source_events manual on manual.id=(
+      select max(id) from manual_source_events where source_id=official_sources.id)
     left join program_delivery_readiness readiness on readiness.source_id = official_sources.id
     left join (
       select official_source_id, max(fetched_at) as last_successful_check_at
@@ -7502,7 +7522,7 @@ async function getReadinessQueue(env) {
     .bind(now, now)
     .all();
 
-  const items = (rows.results || []).map((row) => buildReadinessItem(row));
+  const items = (rows.results || []).map((row) => buildReadinessItem(row, now));
   const groups = groupReadinessItems(items);
   // Count persisted fetches only. Dry runs never create snapshots.
   const since = new Date(Date.parse(now) - 6 * 86400000).toISOString().slice(0, 10);
@@ -7525,15 +7545,29 @@ async function getReadinessQueue(env) {
   };
 }
 
-function buildReadinessItem(row) {
+function buildReadinessItem(row, now = new Date().toISOString()) {
+  const canVerify = canVerifySource(row);
+  const verified = row.manualAction === 'verify' && row.manualUrl === row.url && row.manualProgram === row.programId;
+  const manual = row.manualRevision ? {
+    revision: row.manualRevision, action: row.manualAction, outcome: row.manualOutcome,
+    recordedAt: row.manualCreatedAt, expiresAt: row.manualExpiresAt, evidence: row.manualEvidence,
+    active: Boolean(verified && row.manualExpiresAt > now && row.lastErrorMessage),
+    expired: Boolean(verified && row.manualExpiresAt <= now),
+  } : null;
   const blocked = ['open', 'deadline', 'open_review'].includes(row.alertStatus) &&
     row.deliveryRoute && !['ready', 'watch_only'].includes(row.deliveryRoute);
   const recovery = recoveryPolicy(row.lastHttpStatus, row.lastErrorMessage, row.failureCount || 1, row.activeWatchCount > 0);
   const retrying = recovery && !recovery.review && !blocked && !row.pendingAlertCount;
-  const state = retrying ? 'Retry scheduled' : blocked ? 'Alert Review' : inferReadinessState(row);
+  const state = blocked ? 'Alert Review'
+    : manual?.active && row.pendingAlertCount ? 'Alert Review'
+    : manual?.active && row.pendingDiscoveryCount ? 'Source Candidate Review'
+    : manual?.active ? 'Manually verified'
+    : manual?.expired ? 'Fetch Error'
+    : retrying ? 'Retry scheduled' : inferReadinessState(row);
   // URL and alert decisions have their own inbox rows. Preserve an independent
   // fetch or evidence problem even when a candidate masks it in Monitoring.
-  const independentState = blocked || retrying ? state
+  const independentState = manual?.active && !blocked ? 'Manually verified'
+    : blocked || retrying || manual?.expired ? state
     : inferReadinessState({ ...row, pendingAlertCount: 0, pendingDiscoveryCount: 0 });
   const action = row.programId === seoCoreId
     ? 'Email held. Confirm the 2027 Core form and resolve the deadline discrepancy. Academy dates do not apply.'
@@ -7545,7 +7579,8 @@ function buildReadinessItem(row) {
     : row.deliveryRoute === 'watch_only' ? 'Verified opening for explicit Watches only. Review the dates before enabling Focus.'
     : getReadinessAction(state, row);
 
-  return {
+  const item = {
+    canVerify, manual,
     sourceId: row.officialSourceId,
     sourceCheckedAt: row.sourceLastCheckedAt || '',
     independentState,
@@ -7557,7 +7592,9 @@ function buildReadinessItem(row) {
     url: row.url || '',
     previousUrl: row.previousUrl || '',
     state,
-    action: recovery && !blocked ? recovery.action : action,
+    action: manual?.active && !blocked ? 'Manual review recorded. Automatic checks continue.'
+      : manual?.expired && !blocked ? 'Manual verification expired. Check the official page again.'
+      : recovery && !blocked ? recovery.action : action,
     recovery, retryNotBefore: row.retryNotBefore || null,
     result: row.result || '',
     reviewDecision: row.reviewDecision || '',
@@ -7580,10 +7617,10 @@ function buildReadinessItem(row) {
     lastSuccessfulCheckAt: row.lastSuccessfulCheckAt || '',
     needsAttention: isReadinessAttentionState(state),
   };
+  return { ...item, health: sourceHealth(item) };
 }
 
 function inferReadinessState(row) {
-  const result = cleanString(row.result, 120).toLowerCase();
   const reviewDecision = cleanString(row.reviewDecision, 120).toLowerCase();
   const alertStatus = cleanString(row.alertStatus, 80).toLowerCase();
   const schedulePhase = cleanString(row.schedulePhase, 80).toLowerCase();
@@ -7608,12 +7645,11 @@ function inferReadinessState(row) {
     return 'Deadline';
   }
 
-  if (result === 'registration closed' || isKnownClosedReadinessRow(row)) {
-    return 'Closed';
-  }
-
-  if (result === 'old-cycle signal') {
-    return 'Old Cycle';
+  if (row.sourceLastCheckedAt && row.lastHttpStatus >= 200 && row.lastHttpStatus < 400) {
+    const cycle = cycleHealth(row);
+    if (cycle === 'closed') return 'Closed';
+    if (cycle === 'stale') return 'Expired listing';
+    if (cycle === 'historical') return 'Old Cycle';
   }
 
   if (isBroadJobBoardUrl(row.url) && ['needs_review', 'watching', 'unknown', ''].includes(alertStatus)) {
@@ -7629,10 +7665,6 @@ function inferReadinessState(row) {
   }
 
   return 'Monitor';
-}
-
-function isKnownClosedReadinessRow(row) {
-  return cleanString(row.programId, 160) === 'jpmorgan-career-ed-you-watch';
 }
 
 function getReadinessAction(state, row) {
@@ -7655,6 +7687,8 @@ function getReadinessAction(state, row) {
       return 'Review the deadline and decide whether students need a reminder.';
     case 'Closed':
       return 'Keep monitoring for reopened registration; no student opening alert right now.';
+    case 'Expired listing':
+      return 'Look for a current official listing. Listing expiration does not establish an application deadline.';
     case 'Old Cycle':
       return 'Ignore as a fresh opening and wait for the next cycle or a new official page.';
     case 'Warmup':
@@ -7672,8 +7706,8 @@ function groupReadinessItems(items) {
   const groupDefinitions = [
     { key: 'attention', label: 'Needs Attention', states: ['Alert Review', 'Source Candidate Review', 'Fetch Error', 'Exact Posting Needed', 'Needs Review'] },
     { key: 'ready', label: 'Open or Deadline', states: ['Open', 'Deadline'] },
-    { key: 'closed', label: 'Closed or Old Cycle', states: ['Closed', 'Old Cycle'] },
-    { key: 'watching', label: 'Warmup or Monitor', states: ['Warmup', 'Monitor', 'Retry scheduled'] },
+    { key: 'closed', label: 'Closed or past listings', states: ['Closed', 'Old Cycle', 'Expired listing'] },
+    { key: 'watching', label: 'Warmup or Monitor', states: ['Warmup', 'Monitor', 'Retry scheduled', 'Manually verified'] },
   ];
 
   return groupDefinitions.map((group) => ({
@@ -8561,7 +8595,7 @@ async function prepareImmediateDeliveryBatch(env, candidate, recipient, previewO
       score: 100,
       isWatching: true,
       status: candidate.currentStatus || (candidate.candidateType === 'deadline' ? 'deadline' : 'open'),
-      deadline: candidate.deadline,
+      deadline: usableDeadline(candidate.deadline, candidate.programId),
       officialUrl: candidate.url,
       verified: true,
       confidence: candidate.confidence,
@@ -8843,6 +8877,11 @@ async function getProactiveDeliveryInputs(env, preferredWatchRequestId = '') {
   const sentBatchDedupeKeys = new Set();
   const programs = (programsResult.results || []).map((row) => ({
     ...row,
+    // Older catalogs stored "Rolling" in the deadline field. Preserve its
+    // opening priority without allowing it into reminders or snapshots.
+    timing: /^rolling$/i.test(row.deadline?.trim()) ? 'Rolling' : row.timing,
+    deadline: usableDeadline(row.deadline, row.programId),
+    curatedDeadline: usableDeadline(row.curatedDeadline, row.programId),
     classYears: parseJsonArray(row.classYears),
     roleTracks: parseJsonArray(row.roleTracks),
     verified: Boolean(row.verified),
@@ -8871,7 +8910,7 @@ async function getProactiveDeliveryInputs(env, preferredWatchRequestId = '') {
       deliveryClass: row.deliveryClass,
       changeKey: buildDeliverySemanticChangeKey({
         status: row.statusSnapshot,
-        deadline: row.deadlineSnapshot,
+        deadline: usableDeadline(row.deadlineSnapshot, row.programId),
         officialUrl: row.officialUrl,
       }),
     }));
@@ -8882,7 +8921,7 @@ async function getProactiveDeliveryInputs(env, preferredWatchRequestId = '') {
       deliveryClass: 'discover',
       changeKey: `${buildDeliverySemanticChangeKey({
         status: row.statusSnapshot,
-        deadline: row.deadlineSnapshot,
+        deadline: usableDeadline(row.deadlineSnapshot, row.programId),
         officialUrl: row.officialUrl,
       })}${/deadline_soon/i.test(row.dedupeKey || '') ? '|deadline_soon' : ''}`,
     }));
@@ -9243,7 +9282,7 @@ async function createProactiveDeliveryBatch(env, input) {
       cleanString(item.matchReason, 240),
       Math.round(Number(item.score || 0)),
       cleanString(item.status, 80),
-      cleanString(item.deadline, 240),
+      cleanString(usableDeadline(item.status === 'deadline' && item.detectedSignal || item.deadline, item.programId), 240),
       cleanString(item.officialUrl, 500),
       buildDeliveryNextStep(item, input.recipient),
       item.dedupeKey,
@@ -10526,7 +10565,7 @@ async function fetchOfficialSourceDocument(source, env) {
   const limit = ['bank-of-america-student-leaders','nvidia-ignite'].includes(source.program_id)
     ? 500_000 : MAX_SOURCE_BYTES;
   const rawText = await readTextWithLimit(response, limit);
-  const structuredText = extractStructuredJobPostingText(rawText, new Date(), source);
+  const { text: structuredText, listingExpiration } = structuredPostingEvidence(rawText, new Date(), source);
   const framerSearchIndexUrl = extractFramerSearchIndexUrl(rawText);
   let framerText = '';
 
@@ -10567,6 +10606,7 @@ async function fetchOfficialSourceDocument(source, env) {
     httpStatus: response.status,
     rawText,
     normalizedText,
+    listingExpiration,
   };
 }
 
@@ -10660,6 +10700,7 @@ function confirmedOpeningStop(source, text, analysis, fetchedAt) {
       /\b(closed|not open|no longer|interest form|waitlist|coming soon|open (?:from|on|in|starting)|applications? will open)\b/i.test(page)) return null;
   const openings = [...page.matchAll(/\bapplications? (?:is |are )?(?:now )?open\b/gi)];
   const deadlines = [...page.matchAll(/\b(?:application deadline|apply by|applications? close)\s*(?:is|on|:)?\s*([a-z]+ \d{1,2}, 20\d{2})\b/gi)];
+  if (!applicationDateFromText(page) || isListingTiming(deadlines[0]?.[1], source.program_id)) return null;
   if (openings.length !== 1 || deadlines.length !== 1 || !/\bapply now\b/i.test(page)) return null;
   const opening = openings[0].index;
   const title = page.toLowerCase().lastIndexOf(source.program_name.toLowerCase(), opening);
@@ -10674,6 +10715,11 @@ function classifySourceText(sourceText, source, referenceDate = new Date(), veri
   const id = source.program_id;
   const page = sourceText.trim().replace(/\s+/g, ' ');
   const hold = reason => buildAnalysis(reason, 'watching', 'medium', 'Monitor Only', '', source, page, '');
+  if (page.startsWith('Multiple matching job listings.')) return hold('Exact posting needed');
+  if (page.startsWith('Structured listing expired.')) return hold('Listing expired');
+  if (isListingTiming(source.curated_deadline, id)) {
+    source = { ...source, curated_deadline: '', curated_status: '' };
+  }
   const admissions = admissionsSignal(id, page, referenceDate);
   if (admissions) {
     if (admissions === 'expired') return hold('Deadline passed');
@@ -10777,28 +10823,17 @@ function classifySourceText(sourceText, source, referenceDate = new Date(), veri
 function classifySourcePageText(sourceText, source, referenceDate = new Date()) {
   const normalized = sourceText.trim().replace(/\s+/g, ' ');
   const sourceSignals = extractSourceStatusSignals(normalized);
-  let openWindow = findDateSignal(
-    normalized,
-    ['open', 'opens', 'applications open', 'apply by', 'will open', 'opens on', 'opens in'],
-    false,
-    referenceDate,
-  );
-  let deadline = findDateSignal(
-    normalized,
-    ['deadline', 'due', 'apply by', 'submit by', 'submit your application by', 'closes', 'close'],
-    true,
-    referenceDate,
-  );
-  if (/priority (?:application |review )?deadlines?\b/i.test(normalized)) {
-    const resolved = applicationDeadline(normalized, deadline);
-    if (!resolved && deadline) {
-      return buildAnalysis('Verify final deadline', 'verifyManually', 'needsReview', 'Manual Review',
-        '', source, normalized, '');
-    }
-    deadline = resolved;
+  let openWindow = openingDateFromText(normalized);
+  let deadline = applicationDateFromText(normalized);
+  if (isListingTiming(deadline, source.program_id)) deadline = '';
+  if (isListingTiming(openWindow, source.program_id)) openWindow = '';
+  if (!deadline && /\bpriority (?:application |review )?deadlines?\b/i.test(normalized) &&
+      !/\brolling\b/i.test(normalized)) {
+    return buildAnalysis('Verify final deadline', 'verifyManually', 'needsReview', 'Manual Review',
+      '', source, normalized, '');
   }
   if (source.program_id === 'spar-ai-safety-spring-2027' &&
-      /Spring 2027/i.test(normalized) && /^January 13$/i.test(deadline)) {
+      /Spring 2027/i.test(normalized) && /\bapply by January 13(?!\d|,?\s+20\d\d)\b/i.test(normalized)) {
     deadline = 'January 13, 2027';
   }
   if (source.program_id === '3percentclub-ai-architect-winter-2027' &&
@@ -10877,14 +10912,6 @@ function classifySourcePageText(sourceText, source, referenceDate = new Date()) 
       ...analysisOptions,
       sourceState: 'Closed',
       sourceAction: 'The detected application deadline has passed; keep watching for the next cycle.',
-    });
-  }
-
-  if (hasKnownClosedFallback(source, normalized) && !saysOpen && !deadline && !openWindow) {
-    return buildAnalysis('Registration closed', 'watching', 'medium', 'Monitor Only', '', source, normalized, deadline || openWindow, {
-      ...analysisOptions,
-      sourceState: 'Closed',
-      sourceAction: 'Known official page is currently closed; keep watching for reopened registration language.',
     });
   }
 
@@ -10995,7 +11022,7 @@ function reconcileWithCuratedSourceStatus(analysis, sourceText, source, referenc
   }
 
   const normalized = sourceText.trim().replace(/\s+/g, ' ');
-  const curatedDeadline = cleanString(source.curated_deadline, 240);
+  const curatedDeadline = isListingTiming(source.curated_deadline, source.program_id) ? '' : cleanString(source.curated_deadline, 240);
   const firstDate = findDateSignal(curatedDeadline, [], false, referenceDate);
   const curatedSignal = /priority/i.test(curatedDeadline) ? applicationDeadline(curatedDeadline, firstDate) : firstDate;
   const curatedDeadlinePassed = isDateBeforeReference(curatedSignal, referenceDate);
@@ -11167,6 +11194,7 @@ function getCuratedTemporalExpiry(source, referenceDate = new Date()) {
     : curatedStatus === 'opening_soon'
       ? cleanString(source.curated_open_date, 240)
       : '';
+  if (isListingTiming(expirySource, source.program_id)) return null;
   const expirySignal = findDateSignal(expirySource, [], false, referenceDate);
 
   if (!expirySignal || !isDateBeforeReference(expirySignal, referenceDate)) {
@@ -11217,6 +11245,7 @@ function hasIndependentCurrentTemporalSignal(analysis, referenceDate) {
 
 function isExplicitNonActionableAnalysis(analysis) {
   return [
+    'Listing expired',
     'Registration closed',
     'Deadline passed',
     'Applications will reopen later',
@@ -11250,7 +11279,9 @@ function inferSourceState(result, suggestedStatus, reviewDecision) {
     return 'Open';
   }
 
-  if (result === 'Registration closed') {
+  if (result === 'Listing expired') return 'Expired listing';
+
+  if (result === 'Registration closed' || result === 'Deadline passed') {
     return 'Closed';
   }
 
@@ -11283,6 +11314,8 @@ function getSourceAction(sourceState) {
       return 'Create an alert candidate; auto-send only when the signal is high-confidence and fresh.';
     case 'Closed':
       return 'Keep monitoring the official source; do not send a student opening alert.';
+    case 'Expired listing':
+      return getReadinessAction(sourceState);
     case 'Old Cycle':
       return 'Keep monitoring for the next cycle; do not treat this as a fresh opening.';
     case 'Exact Posting Needed':
@@ -11311,22 +11344,6 @@ function isExactPostingNeededSource(source, normalizedText) {
 
   return /\b(current openings|open positions|job openings|current jobs|view openings|apply|application|internship|winternship|fellowship)\b/i.test(
     normalizedText,
-  );
-}
-
-function hasKnownClosedFallback(source, normalizedText) {
-  const programId = cleanString(source.program_id, 160);
-
-  if (programId !== 'jpmorgan-career-ed-you-watch') {
-    return false;
-  }
-
-  const searchableText = normalizeSignalMatchText(`${source.url} ${source.program_name} ${normalizedText}`);
-
-  return (
-    searchableText.includes('career edyou') ||
-    searchableText.includes('career ed you') ||
-    (searchableText.includes('jpmorgan') && searchableText.includes('sophomore'))
   );
 }
 

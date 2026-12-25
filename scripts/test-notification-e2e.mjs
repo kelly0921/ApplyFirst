@@ -2367,3 +2367,221 @@ for (const newerReview of [true, false]) {
     assert.equal(w.mail.length, 0);
   });
 }
+
+test('listing metadata stays in monitoring history and never creates a reminder or deadline', async t => {
+  const w = sourceRecoveryLab(t);
+  const user = w.person('metadata');
+  await user.watch();
+  await user.activate({sendTiming:'openAndDeadline'});
+  w.ageProfiles();
+  const name = w.row().program_name;
+  const post = { '@type':'JobPosting', title:name, datePosted:iso(-5), validThrough:iso(2),
+    description:'Eligible students can learn about this program.' };
+  w.reply(() => new Response('<script type="application/ld+json">'+JSON.stringify(post)+'</script>'));
+  const result = await w.check();
+  assert.equal(result.alertCandidates,0);
+  const record = w.one('select * from source_checks where program_id=?',program);
+  assert.ok(record.note.includes('Listing expiration (metadata only) ' + post.validThrough));
+  assert.doesNotMatch(record.note,/Detected signal:/);
+  assert.equal(record.confirmed_open_until,null);
+  await w.cron();
+  assert.equal(w.mail.length,0);
+});
+
+for (const watched of [true,false]) {
+  test('listing expiration cannot generate ' + (watched ? 'Watch' : 'Focus') + ' reminders', async t => {
+    const w = lab(t);
+    const user = w.person('listing');
+    if (watched) await user.watch();
+    await user.activate({roleTrack:'Software Engineering', sendTiming:'openAndDeadline'});
+    w.ageProfiles();
+    w.publish('open',{deadline:'Listing expires ' + date(2), age:15});
+    await w.cron(false);
+    await w.cron();
+    for (const msg of w.mail) {
+      assert.doesNotMatch(msg.subject,/deadline/i);
+      assert.ok(!JSON.stringify(msg).includes(date(2)));
+    }
+    assert.equal(w.one("select count(*) n from proactive_delivery_items where deadline_snapshot like 'Listing expires%'").n,0);
+  });
+}
+
+const manualEndpoint = '/watch/source-verifications';
+test('monitoring reports the latest failure independently of cycle evidence and clears it on recovery', async t => {
+  const w = sourceRecoveryLab(t);
+  for (const [status,body,health] of [
+    [503,'Unavailable','temporary'], [429,'Rate limited','limited'],
+    [403,'Denied','blocked'], [200,'Just a moment...','blocked'],
+    [404,'Missing','missing'], [410,'Gone','gone'], [200,'','unreadable'],
+    [200,'Applications are closed.','closed'],
+  ]) {
+    w.reply(()=>new Response(body,{status}));
+    await w.check();
+    const item = await w.health();
+    assert.equal(item.health,health,JSON.stringify(item));
+    if (health === 'closed') {
+      assert.equal(item.state,'Closed');
+      assert.equal(item.recovery,null);
+      assert.equal(item.needsAttention,false);
+    } else assert.equal(item.recovery.kind,health);
+    w.advance(400);
+  }
+  w.run("update official_sources set url='https://example.invalid/new' where program_id=?",program);
+  assert.equal((await w.health()).health,'unknown');
+  assert.equal(w.mail.length,0);
+});
+
+async function blockedLab(t, status = 403) {
+  const w = sourceRecoveryLab(t);
+  w.reply(() => new Response('Blocked', {status}));
+  await w.check();
+  const row = await w.health();
+  const input = { action:'verify', sourceId:row.sourceId, programId:row.programId, url:row.url,
+    revision:0, sourceCheckedAt:row.sourceCheckedAt, outcome:'open', hours:72, confirmed:true,
+    evidence:'Checked the 2027 US student application on the official form.' };
+  const history = () => w.api(manualEndpoint + '?sourceId=' + encodeURIComponent(row.sourceId));
+  return {...w, input, history};
+}
+
+test('manual verification requires admin, current source, evidence, attestation and bounded expiry', async t => {
+  const w = await blockedLab(t);
+  for (const body of [undefined, w.input]) assert.equal((await w.request(manualEndpoint,body,false)).status,401);
+  for (const change of [{ action:'publish' },{evidence:'ok'},{confirmed:false},{hours:168},{hours:0},
+    {outcome:'deadline'}, {cutoffAt:'tomorrow'}, {cutoffAt:iso(-1)}, {evidence:'x'.repeat(601)}]) {
+    assert.equal((await w.request(manualEndpoint,{...w.input,...change})).status,400,JSON.stringify(change));
+  }
+  for (const change of [{sourceId:'other'},{programId:second},{url:'https://example.invalid/other'},
+    {sourceCheckedAt:iso(-1)},{revision:3}]) {
+    assert.equal((await w.request(manualEndpoint,{...w.input,...change})).status,409);
+  }
+  assert.equal((await w.history()).events.length,0);
+});
+
+test('manual verification expires at the earlier boundary and leaves recovery and delivery independent', async t => {
+  const w = await blockedLab(t);
+  const user = w.person('manual');
+  await user.watch();
+  await user.activate();
+  const before = w.row();
+  const visible = await w.api('/library/status');
+  const {event} = await w.api(manualEndpoint,{...w.input,cutoffAt:iso(1),actor:'forged',expiresAt:iso(50)});
+  assert.equal(event.expiresAt,iso(1));
+  assert.equal(event.actor,'maintainer');
+  assert.deepEqual(w.row(),before);
+  assert.deepEqual((await w.api('/library/status')).programs,visible.programs);
+  assert.equal((await w.health()).manual.active,true);
+  assert.ok(!sourceDecisions(await w.api('/watch/readiness')).some(x=>x.programId===program));
+  assert.equal(w.one('select count(*) n from alert_candidates').n,0);
+  await w.deliver();
+  assert.equal(w.mail.length,0);
+  w.advance(24);
+  const expired = await w.health();
+  assert.ok(expired.manual.expired && !expired.manual.active && expired.needsAttention);
+  assert.ok(sourceDecisions(await w.api('/watch/readiness')).some(x=>x.programId===program));
+  assert.equal((await w.history()).events.length,1);
+  assert.equal(w.requests.length,1);
+});
+
+test('manual verification renews and withdraws with append-only history and stale tab protection', async t => {
+  const w = await blockedLab(t);
+  const {event} = await w.api(manualEndpoint,w.input);
+  assert.equal(event.expiresAt,iso(3));
+  assert.equal((await w.request(manualEndpoint,w.input)).status,409);
+  const newer = (await w.api(manualEndpoint,{...w.input,revision:event.id,outcome:'closed',hours:168})).event;
+  assert.equal(newer.expiresAt,iso(7));
+  assert.equal((await w.health()).manual.outcome,'closed');
+  assert.equal((await w.health()).health,'blocked');
+  await w.api(manualEndpoint,{...w.input,revision:newer.id,action:'revoke',evidence:'Incorrect intake selected.'});
+  const {events} = await w.history();
+  assert.deepEqual(events.map(e=>e.action),['revoke','verify','verify']);
+  assert.equal(events[2].evidence,w.input.evidence);
+  assert.equal((await w.health()).manual.active,false);
+  assert.ok((await w.health()).needsAttention);
+  assert.throws(()=>w.run('delete from manual_source_events'),/append-only/);
+  assert.throws(()=>w.run("update manual_source_events set evidence='changed'"),/append-only/);
+});
+
+test('manual verification survives repeated access denials but never revives after recovery', async t => {
+  const w = await blockedLab(t);
+  await w.api(manualEndpoint,w.input);
+  w.advance(1);
+  await w.check();
+  assert.equal((await w.health()).manual.active,true);
+  assert.equal((await w.request(manualEndpoint,{...w.input,revision:1})).status,409);
+  w.reply(()=>new Response('Applications are closed.'));
+  await w.check();
+  assert.equal((await w.health()).manual.action,'invalidate');
+  w.reply(()=>new Response('Blocked',{status:403}));
+  await w.check();
+  assert.equal((await w.health()).manual.active,false);
+  assert.equal((await w.history()).events[0].evidence,'Automated check recovered');
+});
+
+test('manual verification is tied to the reviewed URL even if it changes back', async t => {
+  const w = await blockedLab(t);
+  await w.api(manualEndpoint,w.input);
+  for (const url of ['https://example.invalid/next',w.input.url]) {
+    w.run('update official_sources set url=? where program_id=?',url,program);
+  }
+  await w.check();
+  const audit = await w.history();
+  assert.equal(audit.events[0].evidence,'Source replaced');
+  assert.equal(audit.events[1].url,w.input.url);
+  assert.equal((await w.health()).manual.active,false);
+});
+
+for (const status of [404,410,429,503]) test('manual verification rejects a missing URL or first retry for HTTP '+status, async t=>{
+  const w = await blockedLab(t,status);
+  assert.equal((await w.health()).canVerify,false);
+  assert.equal((await w.request(manualEndpoint,w.input)).status,409);
+});
+
+test('manual verification keeps independent alert and URL decisions visible', async t => {
+  const w = await blockedLab(t);
+  const src = w.input.sourceId;
+  const check = w.one('select id from source_checks where official_source_id=?',src);
+  w.run("insert into discovery_candidates(id,program_id,official_source_id,candidate_url,created_at) values('link',?,?,?,'2026')",
+    program,src,'https://example.invalid/other');
+  w.run("insert into alert_candidates(id,program_id,official_source_id,source_check_id,title,created_at) values('alert',?,?,?,'Alert','2026')",
+    program,src,check.id);
+  await w.api(manualEndpoint,w.input);
+  const row = await w.health();
+  assert.equal(row.pendingAlertCount,1);
+  assert.equal(row.pendingDiscoveryCount,1);
+  assert.equal(row.needsAttention,true);
+  assert.equal(row.independentReview,false);
+  assert.equal((await w.api('/watch/candidates')).candidates.length,1);
+  assert.equal((await w.api('/watch/discovery/candidates')).candidates.length,1);
+  assert.equal(w.mail.length,0);
+});
+
+test('manual verification history paginates across reviews made at the same instant', async t => {
+  const w = await blockedLab(t);
+  let revision = 0;
+  for (let i=0; i<21; i++) {
+    revision = (await w.api(manualEndpoint,{...w.input,revision})).event.id;
+  }
+  const first = await w.history();
+  const secondPage = await w.api(manualEndpoint+'?sourceId='+w.input.sourceId+'&before='+first.next);
+  assert.equal(first.events.length,20);
+  assert.equal(secondPage.next,null);
+  assert.equal(secondPage.events.length,1);
+  assert.equal(new Set([...first.events,...secondPage.events].map(e=>e.id)).size,21);
+  w.run('update official_sources set enabled=0 where program_id=?',program);
+  assert.equal((await w.history()).events[0].evidence,'Source disabled');
+});
+
+test('manual verification filters preserve failed health and surface expiry', async t => {
+  const {sourceRows,visibleSources} = await import('../src/source-health.js');
+  const w = await blockedLab(t);
+  await w.api(manualEndpoint,w.input);
+  const count = async filter => visibleSources(sourceRows(await w.api('/watch/readiness')),filter,'','priority').length;
+  assert.equal(await count('verified'),1);
+  assert.equal(await count('failed'),1);
+  assert.equal(await count('attention'),0);
+  w.advance(72);
+  assert.equal(await count('verified'),0);
+  assert.equal(await count('expired'),1);
+  assert.equal(await count('attention'),1);
+  assert.equal(await count('failed'),1);
+});

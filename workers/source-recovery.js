@@ -1,3 +1,5 @@
+import { failureKind, failureLabels } from '../src/source-health.js';
+
 const hour = 3600000;
 
 export function sourceHttpError(response, label = 'Official source') {
@@ -11,12 +13,12 @@ export function sourceHttpError(response, label = 'Official source') {
 
 export function recoveryPolicy(status, message, count, watched) {
   if (!message) return null;
-  const access = status === 401 || status === 403 || message.includes('access challenge');
-  const missing = status === 404 || status === 410;
-  const limited = status === 429;
-  const transient = status === 408 || status >= 500 || /timed? ?out|timeout|network|connection|fetch failed/i.test(message);
-  const reason = access ? 'Access blocked' : missing ? 'Page missing' : limited ? 'Rate limited'
-    : transient ? 'Temporary failure' : 'Unreadable source';
+  const kind = failureKind(status, message);
+  const access = kind === 'blocked';
+  const missing = kind === 'missing' || kind === 'gone';
+  const limited = kind === 'limited';
+  const transient = kind === 'temporary';
+  const reason = missing ? 'Page missing' : failureLabels[kind];
   const review = missing || access || (!transient && !limited) || count >= 3;
   const waits = access || missing ? [24, 72, 168, 336]
     : limited ? [12, 24, 48, 96, 168]
@@ -27,7 +29,7 @@ export function recoveryPolicy(status, message, count, watched) {
     : access ? 'Check the official page manually or approve an accessible official alternative.'
     : missing ? 'Verify a replacement or confirm the posting was retired. A missing page cannot confirm closure.'
     : 'Repeated or unreadable response. Check the source and review any official alternatives.';
-  return { reason, count, hours, review, action };
+  return { kind, reason, count, hours, review, action };
 }
 
 export function recoverySchedule(source, message, status, checkedAt, retryAfter) {

@@ -1,3 +1,4 @@
+import { usableDeadline } from '../src/application-deadlines.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import {
   getMonitorSignal,
@@ -37,7 +38,7 @@ const programs = opportunities.map((opportunity) => {
     monitoringStatus: readiness.status,
     monitoringMissing: readiness.missing,
     openWindow: opportunity.openDate,
-    deadline: opportunity.deadline,
+    deadline: usableDeadline(opportunity.deadline, opportunity.id),
     officialUrl: opportunity.url,
     previousUrl: opportunity.previousUrl || '',
     funding: opportunity.funding,

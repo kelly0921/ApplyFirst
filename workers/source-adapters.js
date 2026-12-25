@@ -124,6 +124,10 @@ export function buildUnpublishedPostingText(source) {
 }
 
 export function extractStructuredJobPostingText(sourceText, referenceDate = new Date(), source = null) {
+  return structuredPostingEvidence(sourceText, referenceDate, source).text;
+}
+
+export function structuredPostingEvidence(sourceText, referenceDate, source) {
   const postings = extractJsonLdObjects(sourceText).filter((item) => {
     if (!normalizeTypes(item?.['@type']).includes('jobposting')) {
       return false;
@@ -132,15 +136,15 @@ export function extractStructuredJobPostingText(sourceText, referenceDate = new 
     return !source?.program_name || titlesLikelyMatch(source.program_name, item.title);
   });
 
-  if (!postings.length) {
-    return '';
-  }
-
-  return postings
-    .slice(0, 5)
-    .map((posting) => formatJsonLdJobPosting(posting, referenceDate))
-    .filter(Boolean)
-    .join(' ');
+  // Never combine closing dates and application language from different jobs.
+  if (!postings.length) return { text: '', listingExpiration: '' };
+  if (postings.length > 1) return { text: 'Multiple matching job listings.', listingExpiration: '' };
+  const posting = postings[0];
+  const validThrough = typeof posting.validThrough === 'string' ? parseDate(posting.validThrough) : null;
+  return {
+    text: formatJsonLdJobPosting(posting, validThrough && validThrough <= referenceDate),
+    listingExpiration: validThrough?.toISOString() || '',
+  };
 }
 
 export function extractFramerSearchIndexUrl(sourceText) {
@@ -245,72 +249,9 @@ function formatAshbyPayload(payload, source, request) {
     cleanText(job.workplaceType),
     cleanText(job.employmentType),
     job.publishedAt ? `Published ${cleanText(job.publishedAt)}.` : '',
-    inferPublishedPostingDeadline(job.descriptionPlain || stripHtml(job.descriptionHtml), job.publishedAt),
     cleanText(job.descriptionPlain || stripHtml(job.descriptionHtml)),
     cleanText(job.compensation?.compensationTierSummary),
   ].filter(Boolean).join(' ')).join(' ');
-}
-
-function inferPublishedPostingDeadline(description, publishedAt) {
-  const publishedDate = parseDate(publishedAt);
-
-  if (!publishedDate) {
-    return '';
-  }
-
-  const match = cleanText(description).match(
-    /\b(?:applications?[^.!?]{0,35}?open until|application deadline(?: is)?|apply by|closes?(?: on)?)[^.!?]{0,45}?\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?!\s*,?\s*\d{4})\b/i,
-  );
-
-  if (!match) {
-    return '';
-  }
-
-  const month = monthIndex(match[1]);
-  const day = Number(match[2]);
-
-  if (month === null || day < 1 || day > 31) {
-    return '';
-  }
-
-  let deadline = new Date(Date.UTC(publishedDate.getUTCFullYear(), month, day));
-
-  if (deadline.getTime() < publishedDate.getTime()) {
-    deadline = new Date(Date.UTC(publishedDate.getUTCFullYear() + 1, month, day));
-  }
-
-  return `Application deadline ${formatDateValue(deadline.toISOString(), deadline)}.`;
-}
-
-function monthIndex(value) {
-  const key = String(value || '').toLowerCase().replace('.', '');
-  const months = {
-    jan: 0,
-    january: 0,
-    feb: 1,
-    february: 1,
-    mar: 2,
-    march: 2,
-    apr: 3,
-    april: 3,
-    may: 4,
-    jun: 5,
-    june: 5,
-    jul: 6,
-    july: 6,
-    aug: 7,
-    august: 7,
-    sep: 8,
-    sept: 8,
-    september: 8,
-    oct: 9,
-    october: 9,
-    nov: 10,
-    november: 10,
-    dec: 11,
-    december: 11,
-  };
-  return Number.isInteger(months[key]) ? months[key] : null;
 }
 
 function ashbyJobMatchesPosting(job, postingId) {
@@ -332,14 +273,12 @@ function buildNoMatchingPostingText(source, provider) {
   ].join(' ');
 }
 
-function formatJsonLdJobPosting(posting, referenceDate) {
-  const validThrough = parseDate(posting.validThrough);
-  const hasPassed = validThrough && validThrough.getTime() < referenceDate.getTime();
-  const validThroughLabel = validThrough ? formatDateValue(posting.validThrough, validThrough) : '';
-  const timingText = validThrough
-    ? hasPassed
-      ? `Applications are closed. Deadline has passed. Valid through ${validThroughLabel}.`
-      : `Applications are open. Apply now. Application deadline ${validThroughLabel}.`
+function formatJsonLdJobPosting(posting, expired) {
+  // Keep listing expiry separate from the participant-facing deadline.
+  // No date is injected into classifier text. A current listing by itself
+  // cannot establish that applications are being accepted.
+  const timingText = expired
+    ? 'Structured listing expired.'
     : 'Official structured job posting.';
   const organization =
     typeof posting.hiringOrganization === 'string'
@@ -471,20 +410,6 @@ function parseDate(value) {
 
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
-function formatDateValue(originalValue, parsedValue) {
-  const calendarMatch = String(originalValue || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
-  const displayDate = calendarMatch
-    ? new Date(Date.UTC(Number(calendarMatch[1]), Number(calendarMatch[2]) - 1, Number(calendarMatch[3])))
-    : parsedValue;
-
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(displayDate);
 }
 
 function parseHttpUrl(value) {

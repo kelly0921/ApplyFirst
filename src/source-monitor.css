@@ -31,6 +31,13 @@
 .sm-review { background:var(--sm-amber); }
 .sm-failed { background:var(--sm-red); }
 .sm-unknown { background:#94a4b8; }
+.sm-closed { background:#516483; }
+.sm-historical { background:#8879a7; }
+.sm-stale { background:#946037; }
+.sm-blocked, .sm-unreadable, .sm-missing, .sm-gone { background:var(--sm-red); }
+.sm-limited, .sm-temporary { background:var(--sm-amber); }
+.sm-causes { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 0; font-size:.86rem; }
+.sm-causes button[aria-pressed=true] { background:#056678; color:white; }
 .sm-stat, .sm-chart button, button.sm-row, .sm-count button, .sm-pages button, .sm-attention {
   cursor:pointer; font:inherit; border:0; background:none; color:inherit; padding:0;
 }
@@ -121,3 +128,24 @@ button.sm-row:hover, .sm-row[aria-expanded=true], .sm-pages button:hover, .sm-at
   .sm-chart button { font-size:.62rem; }
   .sm-controls { grid-template-columns:minmax(0,1fr); }
 }
+
+.source-proof {
+  display:grid; gap:10px; padding:16px; border:1px solid var(--line); border-radius:12px;
+  background:#f6fbfc; color:var(--ink); font-size:.87rem; line-height:1.5; overflow-wrap:anywhere;
+}
+.source-proof, .source-proof form, .source-proof label, .proof-history, .proof-history > div {
+  display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:9px;
+}
+.source-proof small, .proof-history span { font-size:.81rem; color:var(--muted); }
+.proof-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:10px; }
+.source-proof :is(select,textarea,input[type=datetime-local]) {
+  font:inherit; background:white; color:inherit; border:1px solid var(--line); border-radius:8px;
+  padding:10px; width:100%; min-width:0; box-sizing:border-box;
+}
+.source-proof .proof-confirm { display:flex; align-items:flex-start; }
+.source-proof input[type=checkbox] { flex:none; width:17px; height:17px; margin:2px 0; }
+.proof-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.source-proof button { border-radius:8px; border:1px solid #bddce1; background:white; color:#056678; padding:9px 12px; font-weight:650; }
+.source-proof button[type=submit] { color:white; background:#056678; }
+.source-proof [role=alert] { color:#923712; }
+.proof-history > div { border-top:1px solid var(--line); padding-top:10px; gap:4px; }

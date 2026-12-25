@@ -23,10 +23,36 @@ test('automatic retries remain visible as failures without filling the manual re
 });
 test('full directory retains every source and separates fetch failures from review flags', () => {
   assert.equal(rows.length, 12);
-  assert.deepEqual(visibleSources(rows, 'attention', '', 'priority').map(x => x.health), ['failed', 'review']);
+  assert.deepEqual(visibleSources(rows, 'attention', '', 'priority').map(x => x.health), ['unreadable', 'review']);
   assert.equal(rows[4].health, 'unknown');
   assert.equal(visibleSources(rows, 'healthy', 'FELLOWSHIP 1', 'watchers')[0].id, 'page11');
   assert.equal(visibleSources(rows, 'watched', '', 'name').length, 11);
+});
+
+test('cycle evidence stays separate from failed fetches, verification expiry and pending decisions', () => {
+  const cases = [
+    [{result:'Registration closed'}, 'closed'],
+    [{result:'Deadline passed', needsAttention:true, state:'Alert Review'}, 'closed'],
+    [{result:'Listing expired'}, 'stale'],
+    [{result:'Old-cycle signal'}, 'historical'],
+    [{result:'Audited opening window passed'}, 'healthy'],
+    [{sourceCheckedAt:'', lastCheckedAt:at(-1), result:'Registration closed'}, 'unknown'],
+    [{lastHttpStatus:410, result:'Registration closed'}, 'gone'],
+    [{lastHttpStatus:404}, 'missing'],
+    [{lastHttpStatus:401, manual:{active:true}}, 'blocked'],
+    [{lastErrorMessage:'Access challenge', manual:{expired:true}}, 'blocked'],
+    [{lastHttpStatus:429}, 'limited'],
+    [{lastHttpStatus:null, lastErrorMessage:'Network timeout'}, 'temporary'],
+  ];
+  const directory = sourceRows({generatedAt, groups:[{items:cases.map(([props]) => ({...items[0], ...props}))}]});
+  assert.deepEqual(directory.map(row=>row.health), cases.map(([,kind])=>kind));
+  const find = (key,q='') => visibleSources(directory,key,q,'priority');
+  assert.equal(find('failed').length,6);
+  assert.equal(find('expired').length,1);
+  assert.equal(find('verified').length,1);
+  assert.equal(find('attention','blocked').length,1);
+  assert.equal(find('attention','closed cycle').length,1);
+  assert.equal(find('gone','410').length,1);
 });
 test('schedule boundaries are relative to the Worker snapshot', () => {
   assert.deepEqual(rows.slice(0, 3).map(row => row.schedule), ['due', 'soon', 'today']);

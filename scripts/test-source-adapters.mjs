@@ -181,7 +181,7 @@ const ashbyText = formatStructuredSourcePayload(
 );
 assert.match(ashbyText, /Applications are open/);
 assert.match(ashbyText, /San Francisco Bay Area/);
-assert.match(ashbyText, /Application deadline January 31, 2027/);
+assert.doesNotMatch(ashbyText, /Application deadline January 31, 2027/);
 const ashbyAnalysis = classifySourceText(
   ashbyText,
   { program_id: 'kleiner-perkins-fellows', program_name: 'Kleiner Perkins Fellows' },
@@ -202,22 +202,20 @@ const currentJsonLd = `<script type="application/ld+json">${JSON.stringify({
   hiringOrganization: { '@type': 'Organization', name: 'Kleiner Perkins' },
 })}</script>`;
 const currentJsonLdText = extractStructuredJobPostingText(currentJsonLd, new Date('2026-10-17T12:00:00Z'));
-assert.match(currentJsonLdText, /Applications are open/);
+assert.doesNotMatch(currentJsonLdText, /Applications are open|Application deadline/);
 assert.match(currentJsonLdText, /Kleiner Perkins/);
-assert.match(currentJsonLdText, /January 31, 2027/);
+assert.doesNotMatch(currentJsonLdText, /January 31, 2027/);
 
 const currentJsonLdAnalysis = classifySourceText(
   currentJsonLdText,
   { program_id: 'kleiner-perkins-fellows', program_name: 'Kleiner Perkins Fellows' },
   new Date('2026-10-17T12:00:00Z'),
 );
-assert.deepEqual(
-  [currentJsonLdAnalysis.suggestedStatus, currentJsonLdAnalysis.reviewDecision],
-  ['open', 'Alert Candidate'],
-);
+assert.ok(!['Alert Candidate','Deadline Candidate'].includes(currentJsonLdAnalysis.reviewDecision));
+assert.equal(currentJsonLdAnalysis.detectedSignal, '');
 
 const expiredJsonLdText = extractStructuredJobPostingText(currentJsonLd, new Date('2027-02-01T12:00:00Z'));
-assert.match(expiredJsonLdText, /Applications are closed/);
+assert.match(expiredJsonLdText, /Structured listing expired/);
 assert.doesNotMatch(expiredJsonLdText, /Applications are open/);
 const expiredJsonLdAnalysis = classifySourceText(
   expiredJsonLdText,

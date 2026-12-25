@@ -1,8 +1,12 @@
+import { applicationDateFromText, isListingTiming, openingDateFromText } from './application-deadlines.js';
+
 export function createSourceAnalysis(opportunity, sourceText) {
   const normalized = sourceText.trim().replace(/\s+/g, ' ');
   const hasText = normalized.length > 0;
-  const openWindow = findDateSignal(normalized, ['open', 'opens', 'applications open', 'apply by', 'will open', 'opens on', 'opens in']);
-  const deadline = findDateSignal(normalized, ['deadline', 'due', 'apply by', 'submit by', 'submit your application by', 'closes', 'close'], true);
+  const openWindow = openingDateFromText(normalized);
+  const detected = applicationDateFromText(normalized);
+  const deadline = isListingTiming(detected, opportunity.id) ? '' : detected;
+  const priorDeadline = isListingTiming(opportunity.deadline, opportunity.id) ? '' : opportunity.deadline;
   const saysNotOpenYet =
     /\b(not yet open|not open yet|applications? (are )?not open|not currently accepting|not accepting applications|no longer taking applications)\b/i.test(
       normalized,
@@ -42,7 +46,7 @@ export function createSourceAnalysis(opportunity, sourceText) {
       suggestedConfidence: mentionsEligibility || deadline ? 'high' : 'medium',
       confidenceLabel: mentionsEligibility || deadline ? 'High signal' : 'Rolling review',
       openWindow: 'Rolling',
-      deadline: deadline || opportunity.deadline,
+      deadline: deadline || priorDeadline,
       note: buildAssistantNote('Official page text suggests applications are open and reviewed on a rolling basis.', normalized, mentionsEligibility, deadline),
     };
   }
@@ -54,7 +58,7 @@ export function createSourceAnalysis(opportunity, sourceText) {
       suggestedConfidence: mentionsEligibility || mentionsTiming ? 'high' : 'medium',
       confidenceLabel: mentionsEligibility || mentionsTiming ? 'High signal' : 'Medium signal',
       openWindow: openWindow || 'Open now',
-      deadline: deadline || opportunity.deadline,
+      deadline: deadline || priorDeadline,
       note: buildAssistantNote('Official page text suggests applications are open.', normalized, mentionsEligibility, deadline),
     };
   }
@@ -66,7 +70,7 @@ export function createSourceAnalysis(opportunity, sourceText) {
       suggestedConfidence: mentionsEligibility || mentionsTiming ? 'medium' : 'needsReview',
       confidenceLabel: suggestsNextCycle ? 'Next cycle signal' : 'Watch only',
       openWindow: suggestsNextCycle ? openWindow || 'Next cycle mentioned' : opportunity.openDate,
-      deadline: deadline || opportunity.deadline,
+      deadline: deadline || priorDeadline,
       note: buildAssistantNote('Official page text suggests applications are not currently open.', normalized, mentionsEligibility, deadline),
     };
   }
@@ -78,7 +82,7 @@ export function createSourceAnalysis(opportunity, sourceText) {
       suggestedConfidence: mentionsEligibility || mentionsTiming ? 'medium' : 'needsReview',
       confidenceLabel: 'Interest form',
       openWindow: openWindow || 'Watch official page',
-      deadline: deadline || opportunity.deadline,
+      deadline: deadline || priorDeadline,
       note: buildAssistantNote('Official page has an interest or update form, but not a confirmed application opening.', normalized, mentionsEligibility, deadline),
     };
   }
@@ -102,7 +106,7 @@ export function createSourceAnalysis(opportunity, sourceText) {
       suggestedConfidence: mentionsEligibility || openWindow || saysRolling ? 'medium' : 'needsReview',
       confidenceLabel: saysRolling ? 'Rolling review' : openWindow ? 'Medium signal' : 'Needs review',
       openWindow: saysRolling ? 'Rolling mentioned' : openWindow || 'Expected soon',
-      deadline: deadline || opportunity.deadline,
+      deadline: deadline || priorDeadline,
       note: buildAssistantNote(
         saysRolling
           ? 'Official page mentions rolling review, but does not clearly confirm that applications are open.'
@@ -121,7 +125,7 @@ export function createSourceAnalysis(opportunity, sourceText) {
       suggestedConfidence: 'medium',
       confidenceLabel: 'Review eligibility',
       openWindow: opportunity.openDate,
-      deadline: opportunity.deadline,
+      deadline: priorDeadline,
       note: buildAssistantNote('Official page text includes eligibility language but no clear application timing.', normalized, true, deadline),
     };
   }
@@ -132,7 +136,7 @@ export function createSourceAnalysis(opportunity, sourceText) {
     suggestedConfidence: 'needsReview',
     confidenceLabel: 'Needs review',
     openWindow: opportunity.openDate,
-    deadline: opportunity.deadline,
+    deadline: priorDeadline,
     note: 'The pasted text does not clearly show application status, deadline, or eligibility. Keep this record in manual review.',
   };
 }
@@ -221,29 +225,6 @@ export function normalizePageText(sourceText) {
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function findDateSignal(sourceText, nearbyWords, requireNearby = false) {
-  const datePattern =
-    /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:,\s*\d{4})?\b|\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/gi;
-  const matches = [...sourceText.matchAll(datePattern)];
-  if (!matches.length) {
-    return '';
-  }
-
-  const lower = sourceText.toLowerCase();
-  const nearbyMatch = matches.find((match) => {
-    const start = Math.max(match.index - 90, 0);
-    const end = Math.min(match.index + match[0].length + 90, sourceText.length);
-    const context = lower.slice(start, end);
-    return nearbyWords.some((word) => context.includes(word));
-  });
-
-  if (nearbyMatch) {
-    return nearbyMatch[0];
-  }
-
-  return requireNearby ? '' : matches[0][0];
 }
 
 function buildAssistantNote(summary, sourceText, mentionsEligibility, deadline) {

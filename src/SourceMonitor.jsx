@@ -1,8 +1,8 @@
 import React, { useState, useRef } from 'react';
-import { fetchDays, healthLabels, scheduleLabels, sourceRows, visibleSources } from './source-health';
+import { fetchDays, failureLabels, healthLabels, summaryLabels, scheduleLabels, sourceRows, visibleSources } from './source-health';
 import './source-monitor.css';
 
-const filters = { all: 'All sources', attention: 'Needs attention', retrying: 'Automatic retries', watched: 'Watched', ...healthLabels, ...scheduleLabels };
+const filters = { all: 'All sources', attention: 'Needs attention', verified: 'Manually verified', expired: 'Verification expired', retrying: 'Automatic retries', watched: 'Watched', ...healthLabels, ...scheduleLabels };
 const percent = (count, total) => total ? (count / total * 100).toLocaleString('en', { maximumFractionDigits: 1 }) + '%' : '—';
 const size = 10;
 
@@ -69,6 +69,7 @@ export default function SourceMonitor({ queue, status, formatTime, renderDetails
     directory.current.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   }
   const counts = Object.fromEntries(Object.keys(healthLabels).map(key => [key, rows.filter(row => row.health === key).length]));
+  counts.failed = Object.keys(failureLabels).reduce((sum, key) => sum + counts[key], 0);
   const attention = visibleSources(rows, 'attention', '', 'priority').length;
   const retrying = rows.filter(row => row.state === 'Retry scheduled').length;
   return (
@@ -83,9 +84,9 @@ export default function SourceMonitor({ queue, status, formatTime, renderDetails
             <h3>Source health</h3>
             <div className="sm-value">{rows.length} <small>Enabled sources</small></div>
             <div className="sm-stack" aria-hidden="true">
-              {Object.entries(counts).map(([key, n]) => n > 0 && <i key={key} className={'sm-' + key} style={{ flex: n }} />)}
+              {Object.keys(summaryLabels).map(key => counts[key] > 0 && <i key={key} className={'sm-' + key} style={{ flex: counts[key] }} />)}
             </div>
-            {Object.entries(healthLabels).map(([key, label]) => (
+            {Object.entries(summaryLabels).map(([key, label]) => (
               <button key={key} className="sm-stat" type="button" onClick={() => selectGroup(key)} aria-pressed={filter === key}>
                 <i className={'sm-' + key} />{label}<strong>{counts[key]}</strong>
               </button>
@@ -107,10 +108,22 @@ export default function SourceMonitor({ queue, status, formatTime, renderDetails
             </div>
           </article>
         </div>
+        {counts.failed > 0 && <div className="sm-causes" role="group" aria-label="Failed checks by cause">
+          <strong>Failed checks by cause</strong>
+          {Object.entries(failureLabels).map(([key, label]) => counts[key] > 0 &&
+            <button key={key} className="sm-attention" type="button" aria-pressed={filter === key}
+              onClick={() => selectGroup(key)}>{label} ({counts[key]})</button>)}
+        </div>}
         {retrying > 0 && <button className="sm-attention" type="button" onClick={() => selectGroup('retrying')}>Automatic retries ({retrying})</button>}
+        {['verified','expired'].map(key => {
+          const count = visibleSources(rows, key, '', 'priority').length;
+          return count > 0 && <button type="button" className="sm-attention" key={key}
+            onClick={() => selectGroup(key)}>{filters[key]} ({count})</button>;
+        })}
         <details className="sm-about">
           <summary>How health is measured</summary>
-          <p>Healthy sources returned HTTP 200–399 without an error and have no review flag. Failed checks stay visible during automatic retries. Source health does not determine eligibility for email alerts.</p>
+          <p>Closed cycles have a closure signal or a passed application deadline. Old cycles and expired listings describe the page content. All three can still be fetched successfully.</p>
+          <p>A missing or expired URL cannot confirm closure. Failed checks remain visible during retries and manual verification. Needs attention includes separate review tasks. Source health alone never enables email alerts.</p>
           <p>Reliability counts successful saved fetches divided by all saved fetches for enabled sources, including today so far in UTC. Dry runs are excluded. The schedule shows when pages become due as of the last refresh, including sources without a scheduled time marked due by the Worker.</p>
         </details>
       </section>
@@ -144,7 +157,8 @@ export default function SourceMonitor({ queue, status, formatTime, renderDetails
               return (
                 <article className="sm-record" key={row.id}>
                   <button type="button" className="sm-row" aria-expanded={open} onClick={() => setExpanded(open ? null : row.id)}>
-                    <span className="sm-program"><strong>{row.programName}</strong><small>{row.organization} · {row.state}</small></span>
+                    <span className="sm-program"><strong>{row.programName}</strong><small>{row.organization} · {row.manual?.expired ? 'Verification expired' : row.state}
+                      {row.manual?.active && row.manual.outcome === 'closed' && ' · Manually confirmed closed'}</small></span>
                     <span className="sm-badge"><i className={'sm-' + row.health} />{healthLabels[row.health]}</span>
                     <span><b>Watchers </b>{row.activeWatchCount}</span>
                     <span><b>Last checked </b>{formatTime(row.sourceCheckedAt ?? row.lastCheckedAt)}</span>

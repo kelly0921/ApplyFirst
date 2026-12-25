@@ -2,7 +2,7 @@
 const observations = new Map([
   ['sig-quant-trading-strategy-discovery-2027', {
     url: 'https://careers.sig.com/jobs/11148',
-    note: 'SIG job 11148 timed out three times. The November 15 snapshot listed August 3, 2027. Reconfirm the New York posting before treating that deadline as current.',
+    note: 'SIG job 11148 timed out three times. The snapshot contains a listing expiration. Verify the New York application cutoff separately.',
   }],
   ['citadel-conference-travel-grant', {
     url: 'https://www.citadel.com/careers/programs-and-events/conference-travel-grant/apply-for-the-conference-travel-grant-other/',

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { classifyFetchFailure, classifySourceText } from '../workers/applyfirst-watch-worker.js';
 
+const careerEdYou = source('jpmorgan-career-ed-you-watch', 'https://www.jpmorganchase.com/careers/explore-opportunities/programs/career-edyou');
+assert.notEqual(classifySourceText('Career.edYOU helps sophomores explore careers at JPMorgan.', careerEdYou).result, 'Registration closed');
+assert.equal(classifySourceText('Career.edYOU applications are closed.', careerEdYou).result, 'Registration closed');
+
 const cases = [
   {
     name: 'future deadline on a current application posting',
@@ -95,7 +99,9 @@ const cases = [
       curated_deadline: 'Next student volunteer application deadline has not been posted',
     }),
     text: 'Apply today. Student application deadline September 19, 2026. The Winter 2027 program runs October 25, 2026 through February 20, 2027. University students are eligible.',
-    expected: ['Source conflicts with recent audit', 'verifyManually', 'Manual Review'],
+    // The future program dates do not override the explicit September cutoff.
+    expected: ['Deadline passed', 'watching', 'Monitor Only'],
+    detectedSignal: 'September 19, 2026',
   },
   {
     name: 'ambiguous curated source remains in review despite an apparent apply CTA',

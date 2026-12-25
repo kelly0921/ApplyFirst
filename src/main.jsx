@@ -1,9 +1,12 @@
+import ManualSourceVerification from './ManualSourceVerification';
+import { usableDeadline } from './application-deadlines.js';
 import { manualSourceReview } from './source-review-notes.js';
 import { Activity, AdminTools } from './AdminOperations';
 import { parseProgramIds, eventTime } from './admin-operations';
 import { ResearchDecision, UrlDecision, ReviewDrawer, WorkflowFilters } from './ResearchReview';
 import { stages, pageChange, researchRecords } from './research';
 import SourceMonitor from './SourceMonitor';
+import { failureLabels } from './source-health';
 import AlertPreview from './AlertPreview';
 import { buildReviewInbox, filterInbox, reviewTypes, loadReviewPages, sourceDecisions } from './review-inbox';
 import { mountVerification } from './verification';
@@ -3870,7 +3873,39 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
 
   const quota = reviewHistory?.discoveryQuota;
   const discoveryPaused = Boolean(quota?.reason);
+  // Recheck once at the next verification boundary. No periodic polling.
+  useEffect(() => {
+    if (!canLoad || !readinessQueue) return;
+    const active = readinessQueue.groups.flatMap(group => group.items).filter(item => item.manual?.active);
+    if (!active.length) return;
+    const expiry = Math.min(...active.map(item => Date.parse(item.manual.expiresAt)));
+    const timer = setTimeout(async () => {
+      try {
+        const next = await callAdminEndpoint('/watch/readiness');
+        setReadinessQueue(previous => previous === readinessQueue ? next : previous);
+      } catch {
+        setErrorMessage('A manual verification reached its expiry. Refresh Monitoring to see current results.');
+      }
+    }, Math.max(1000, expiry - Date.parse(readinessQueue.generatedAt) + 250));
+    return () => clearTimeout(timer);
+  }, [readinessQueue, canLoad, workerBaseUrl, adminToken]);
+
   const sourceActions = {
+    verificationHistory: (id, before) => callAdminEndpoint('/watch/source-verifications?sourceId=' +
+      encodeURIComponent(id) + (before ? '&before=' + before : '')),
+    saveVerification: async body => {
+      setErrorMessage('');
+      setActionMessage('');
+      const { event } = await callAdminEndpoint('/watch/source-verifications', { method: 'POST', body });
+      setActionMessage(event.action === 'verify'
+        ? 'Manual verification saved until ' + formatDateTime(event.expiresAt) + '.'
+        : 'Verification withdrawn. The source is back in review.');
+      try {
+        setReadinessQueue(await callAdminEndpoint('/watch/readiness'));
+      } catch {
+        setErrorMessage('Saved. Refresh Monitoring to load the latest review.');
+      }
+    },
     discoveryPaused,
     onCheckSource: (programId, sourceId) => runSourceDryRun([programId], programId, sourceId),
     onFindUrl: (programId, sourceId) => {
@@ -5305,8 +5340,8 @@ function AdminIcon({ name }) {
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
-function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loading, canLoad, discoveryPaused }) {
-  const manualReview = manualSourceReview(item);
+function ReadinessItemCard({ item, saveVerification, verificationHistory, onCheckSource, onFindUrl, activeAction, loading, canLoad, discoveryPaused }) {
+  const manualReview = !item.manual && manualSourceReview(item);
   const [preview, setPreview] = useState(null);
   const check = async kind => {
     setPreview(null);
@@ -5322,7 +5357,7 @@ function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loadi
     <article className={`readiness-item-card source-state-${getSourceStateTone(item.state)}${hasLocalAction ? ' is-busy' : ''}`}>
       <div className="readiness-item-header">
         <div>
-          <span>{item.state}</span>
+          <span>{item.state === 'Fetch Error' ? failureLabels[item.health] || item.state : item.state}</span>
           <h3>{item.programName}</h3>
         </div>
         <a href={item.url} target="_blank" rel="noreferrer">
@@ -5338,11 +5373,14 @@ function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loadi
       {item.lastErrorMessage ? (
         <div className="readiness-item-diagnostics" role="note">
           <span><strong>Last check</strong> · {item.lastErrorMessage}</span>
-          {manualReview && <span><strong>Manual review · {manualReview.date}</strong> · {manualReview.note}</span>}
+          {manualReview && <span><strong>Research note · {manualReview.date}</strong> · {manualReview.note}</span>}
           {item.recovery && <span>{item.recovery.reason} · {item.recovery.count} consecutive {item.recovery.count === 1 ? 'failure' : 'failures'} · Next retry {formatDateTime(item.nextCheckAt)}</span>}
           {item.retryNotBefore && <span>Site cooldown until {formatDateTime(item.retryNotBefore)}</span>}
         </div>
       ) : null}
+      <ManualSourceVerification key={[item.sourceId, item.sourceCheckedAt, item.manual?.revision, item.manual?.active].join('/')}
+        item={item} disabled={!canLoad || loading || hasLocalAction} save={saveVerification}
+        history={verificationHistory} />
       <div className="readiness-item-footer">
         <dl>
           <div>
@@ -5367,7 +5405,7 @@ function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loadi
           </button>
         </div>
       </div>
-      <small className="sm-dry-note">Preview only. These checks do not save changes or send alerts.</small>
+      <small className="sm-dry-note">Check Source and Find URL are previews. Only manual verification saves a review.</small>
       {preview && (
         <div className="sm-result" aria-live="polite">
           {preview.result.previewError ? <p role="alert">{preview.result.previewError}</p>
@@ -5613,7 +5651,7 @@ function SourceRunSummary({ result }) {
                   <span>{check.programId}</span>
                   <h3>{check.name || check.programId}</h3>
                 </div>
-                <strong>{check.sourceState || formatDisplayLabel(check.status || check.reviewDecision)}</strong>
+                <strong>{failureLabels[check.recovery?.kind] || check.sourceState || formatDisplayLabel(check.status || check.reviewDecision)}</strong>
               </div>
               <p>{check.sourceAction || 'Review the official source before deciding whether to update this record.'}</p>
               <dl>
@@ -7855,10 +7893,10 @@ function getCohortProgramFormatText(opportunity) {
 
 function getRecordTimingSignal(opportunity, monitorSignal) {
   const openDate = formatRecordTimingText(opportunity.openDate);
-  const deadline = formatRecordTimingText(opportunity.deadline);
+  const deadline = formatRecordTimingText(usableDeadline(opportunity.deadline, opportunity.id));
 
   if (monitorSignal.alertReadiness === 'deadlineSoon') {
-    return `Deadline - ${deadline || openDate}`;
+    return deadline ? `Deadline - ${deadline}` : 'Check the official source for dates';
   }
 
   if (monitorSignal.alertReadiness === 'openNow') {

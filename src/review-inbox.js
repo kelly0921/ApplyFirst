@@ -1,3 +1,5 @@
+import { failureLabels } from './source-health.js';
+
 export const reviewTypes = {
   alert: 'Alerts',
   source: 'Source checks',
@@ -55,7 +57,7 @@ export function buildReviewInbox({ alerts, sources, urls, research }) {
       reason ? 'Held · ' + reason : item.summary || item.title, 'Review alert');
   }
   for (const item of sources) {
-    add('source', item, 3, 'Source check', item.action || item.state, 'Check source');
+    add('source', item, 3, failureLabels[item.health] || 'Source check', item.action || item.state, 'Check source');
   }
   const programs = new Map();
   for (const item of urls) {

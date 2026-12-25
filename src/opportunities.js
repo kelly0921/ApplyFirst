@@ -568,7 +568,7 @@ export const opportunities = [
       url: 'https://globalhackathon.clickhouse.com/',
       applicationUrl: 'https://cerebralvalley.ai/e/goodwork-hackathon',
       openDate: 'December 1, 2026. Rolling review may take up to 72 hours.',
-      deadline: 'February 5, 2027, end of build window',
+      deadline: 'No separate registration deadline confirmed',
       aboutHighlights: ['Registration requires a Cerebral Valley sign-in. Organizers list rolling approvals through February 5 and advise allowing up to 72 hours.'],
       description: 'Build an AI solution for people outside tech using ClickHouse, AWS and Langfuse. January 4 is kickoff. Apply early for credits.',
       experienceSummary: 'The captain submits original work, a permissively licensed public GitHub repository, a 3–5 minute demo, stack details and feedback by February 5 at 11:59 PM AoE.',
@@ -3538,7 +3538,7 @@ export const opportunities = [
     applicationUrl: 'https://www.recurse.com/apply/retreat',
     previousUrl: '',
     openDate: 'Applications are always open and new batches begin about every six weeks',
-    deadline: 'Applications are rolling; the January 4, 2027 batch is accepting applications and may fill before it begins',
+    deadline: 'Rolling applications. Batches may fill before they begin.',
     tags: ['Software engineering', 'Programming', 'Independent learning', 'Community', 'Career transition'],
     description:
       'Recurse Center is a free, self-directed programming retreat where participants spend six or twelve full-time weeks becoming better programmers, building projects, learning with peers, and joining a lasting technical community. It is not a bootcamp or conventional job program.',
@@ -3833,8 +3833,8 @@ export const opportunities = [
     location: 'New York City',
     url: 'https://careers.sig.com/jobs/11148',
     previousUrl: '',
-    openDate: 'Applications are open for the 2027 discovery program',
-    deadline: 'August 3, 2027',
+    openDate: 'Check the 2027 discovery program posting for availability',
+    deadline: 'No application deadline confirmed',
     tags: ['Quantitative trading', 'Strategy development', 'Software engineering', 'C++'],
     description:
       'Susquehanna’s multi-day Quantitative Trading and Quantitative Strategy Development Discovery Program introduces students to quantitative development, trading, signal creation, low-latency execution, and the C++ systems behind systematic markets. The invitation-only event includes interactive sessions, assessment-based challenges, and interviews connected to Summer 2028 internship opportunities.',
@@ -3843,13 +3843,13 @@ export const opportunities = [
     experienceSummary:
       'A multi-day, in-person New York event combining technical learning, trading and strategy exposure, challenges, and interviews.',
     detailBasis:
-      'The current official Susquehanna posting confirms the 2027 program, target graduation dates, content, and August 3, 2027 application deadline.',
+      'The program description lists the audience and experience. The listing expiration does not establish an application deadline.',
     why:
       'A direct early pathway into quantitative trading and low-latency software work before Summer 2028 recruiting.',
     prep:
-      'Submit a resume before August 3, 2027 and prepare probability, market, programming, and quantitative problem-solving examples.',
+      'Prepare a resume and examples of probability, markets, programming and quantitative problem solving.',
     sourceNote:
-      'Official Susquehanna posting says applications are open through August 3, 2027 and describes a pathway to Summer 2028 internships.',
+      'Check the current Susquehanna application for availability and submission instructions.',
     lastChecked: '2026-11-16',
     statusReviewedAt: '2026-11-16T20:00:00.000Z',
   },
@@ -3866,8 +3866,8 @@ export const opportunities = [
     location: 'Bala Cynwyd, PA',
     url: 'https://careers.sig.com/predictions/jobs/11491?lang=en-us',
     previousUrl: '',
-    openDate: 'Applications are open for the 2027 discovery program',
-    deadline: 'September 9, 2027',
+    openDate: 'Check the 2027 discovery program posting for availability',
+    deadline: 'No application deadline confirmed',
     tags: ['C++', 'Software engineering', 'Low-latency systems', 'Trading infrastructure'],
     description:
       'Susquehanna’s multi-day Trading System Engineer Discovery Program shows students how C++ engineers build low-latency trading systems and complex strategies. Participants join interactive technical sessions, assessment-based challenges, and interviews that can lead toward Summer 2028 internship opportunities.',
@@ -3876,13 +3876,13 @@ export const opportunities = [
     experienceSummary:
       'An in-person event near Philadelphia focused on C++ engineering, trading systems, technical challenges, and internship-pathway interviews.',
     detailBasis:
-      'The current official Susquehanna posting confirms the 2027 event, graduation window, technical focus, and September 9, 2027 deadline.',
+      'The program description lists the audience and experience. The listing expiration does not establish an application deadline.',
     why:
       'A rare early program specifically focused on systems engineering rather than general software internship recruiting.',
     prep:
-      'Submit a resume before September 9, 2027 and prepare C++ fundamentals, systems thinking, and technical problem-solving examples.',
+      'Prepare a resume and examples of C++ fundamentals, systems thinking and technical problem solving.',
     sourceNote:
-      'Official Susquehanna posting says applications are open through September 9, 2027 and connects the event to Summer 2028 internships.',
+      'Check the current Susquehanna application for availability and submission instructions.',
     lastChecked: '2026-11-16',
     statusReviewedAt: '2026-11-16T20:00:00.000Z',
   },
@@ -4413,29 +4413,29 @@ export const opportunities = [
     category: 'Discovery Program',
     classYears: ['Sophomore'],
     timing: 'Fall',
-    status: 'open',
+    status: 'watching',
     confidence: 'high',
     funding: 'Domestic travel and accommodations covered for selected in-person participants',
     location: 'Boston, MA and virtual',
     url: 'https://baincapital.wd1.myworkdayjobs.com/en-US/External_Public/job/Bain-Capital-Investors-of-Tomorrow---November-December-2026_REQ_108406',
     previousUrl: '',
-    openDate: 'Virtual-panel registration remains available for the December 2, 2026 event',
-    deadline: 'In-person consideration closed October 25, 2026; no separate virtual-panel deadline is listed',
+    openDate: 'The November and December 2026 events have ended',
+    deadline: 'Next application deadline unconfirmed',
     tags: ['Investing', 'Private equity', 'Finance', 'Sophomores', 'Virtual option'],
     description:
       'Bain Capital Investors of Tomorrow introduces sophomores to investing through a small in-person program at the Boston office on November 19 and a broader virtual panel on December 2. Investment professionals across the Bain Capital platform share their work, backgrounds, and approach.',
     eligibilitySummary:
       'Current undergraduate sophomores. Applicants must complete both the Workday registration and the required Predictive Index behavioral and cognitive assessments for in-person consideration.',
     experienceSummary:
-      'Selected in-person participants receive a half-day of programming and dinner in Boston with sponsored domestic travel and accommodations. Every applicant can attend the December 2 virtual panel, including registrations submitted after the in-person deadline.',
+      'Selected in-person participants receive a half-day of programming and dinner in Boston with sponsored domestic travel and accommodations. The 2026 cycle also offered a virtual panel on December 2.',
     detailBasis:
-      'Current official Bain Capital Workday posting REQ_108406, reviewed October 5, 2026.',
+      'Historical Bain Capital Workday posting REQ_108406, reviewed October 5, 2026.',
     why:
       'A direct early look at investing roles with both a selective in-person experience and an accessible virtual component.',
     prep:
       'Complete both application steps, reserve uninterrupted time for the timed cognitive assessment, and review the linked practice test first.',
     sourceNote:
-      'The official posting says the October 25 in-person deadline has passed but later registrants can still attend the December 2 virtual panel.',
+      'The in-person application closed October 25, 2026. The separate virtual panel has ended. Watch for a new posting.',
     lastChecked: '2026-11-16',
     statusReviewedAt: '2026-11-16T20:00:00.000Z',
   },

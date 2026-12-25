@@ -11,14 +11,42 @@ export function fetchDays(queue) {
   });
 }
 
-export const healthLabels = { healthy: 'Healthy', review: 'Needs review', failed: 'Fetch failed', unknown: 'Unchecked' };
+export const failureLabels = {
+  blocked: 'Access blocked', missing: 'URL missing (404)', gone: 'URL expired (410)',
+  limited: 'Rate limited', temporary: 'Temporary failure', unreadable: 'Unreadable source',
+};
+export const summaryLabels = {
+  healthy: 'Healthy', closed: 'Closed cycle', stale: 'Expired listing', historical: 'Old cycle',
+  review: 'Needs review', failed: 'Fetch failed', unknown: 'Unchecked',
+};
+export const healthLabels = { ...summaryLabels, ...failureLabels };
+
+export function failureKind(status, message = '') {
+  const code = Number(status);
+  if (code === 401 || code === 403) return 'blocked';
+  if (code === 404) return 'missing';
+  if (code === 410) return 'gone';
+  if (code === 429) return 'limited';
+  if (/access challenge/i.test(message)) return 'blocked';
+  if (code === 408 || code >= 500 || /timed? ?out|timeout|network|connection|fetch failed/i.test(message)) return 'temporary';
+  return 'unreadable';
+}
+
+export function cycleHealth(item) {
+  const result = item.result?.trim().toLowerCase();
+  if (result === 'listing expired') return 'stale';
+  if (result === 'old-cycle signal' || item.state === 'Old Cycle') return 'historical';
+  if (item.state === 'Closed' || item.alertStatus === 'closed' ||
+      result === 'registration closed' || result === 'deadline passed') return 'closed';
+  return null;
+}
 export const scheduleLabels = { due: 'Due now', soon: 'Next hour', today: '1 to 24 hours', later: 'After 24 hours', unscheduled: 'No time set' };
 
-function health(item) {
+export function sourceHealth(item) {
   if (item.lastErrorMessage || item.state === 'Fetch Error' ||
-    (item.lastHttpStatus != null && (item.lastHttpStatus < 200 || item.lastHttpStatus >= 400))) return 'failed';
-  if (item.needsAttention) return 'review';
-  return item.lastHttpStatus != null && (item.sourceCheckedAt ?? item.lastCheckedAt) ? 'healthy' : 'unknown';
+    (item.lastHttpStatus != null && (item.lastHttpStatus < 200 || item.lastHttpStatus >= 400))) return failureKind(item.lastHttpStatus, item.lastErrorMessage);
+  if (item.lastHttpStatus == null || !(item.sourceCheckedAt ?? item.lastCheckedAt)) return 'unknown';
+  return cycleHealth(item) || (item.needsAttention ? 'review' : 'healthy');
 }
 
 function schedule(item, at) {
@@ -35,21 +63,25 @@ export function sourceRows(queue) {
   return (queue.groups ?? []).flatMap(group => (group.items ?? []).map(item => ({
     ...item,
     id: item.sourceId || item.programId,
-    health: health(item),
+    health: sourceHealth(item),
     schedule: schedule(item, at),
   })));
 }
 
 export function visibleSources(rows, filter, query, order) {
   const search = query.trim().toLowerCase();
-  const rank = { failed: 0, review: 1, unknown: 2, healthy: 3 };
+  const rank = { missing: 0, gone: 0, blocked: 0, unreadable: 0, temporary: 1, limited: 1,
+    review: 2, unknown: 3, stale: 4, historical: 5, closed: 6, healthy: 7 };
   const next = row => Date.parse(row.nextCheckAt) || Infinity;
   return rows.filter(row => {
-    const matches = filter === 'all' || filter === row.health || filter === row.schedule ||
+    const failed = Boolean(failureLabels[row.health]);
+    const matches = filter === 'all' || (filter === 'failed' && failed) || filter === row.health || filter === row.schedule ||
+      (filter === 'verified' && row.manual?.active) ||
+      (filter === 'expired' && row.manual?.expired) ||
       (filter === 'watched' && row.activeWatchCount > 0) ||
       (filter === 'retrying' && row.state === 'Retry scheduled') ||
-      (filter === 'attention' && (row.needsAttention || (row.health === 'failed' && row.state !== 'Retry scheduled')));
-    return matches && [row.programName, row.organization, row.url, row.programId, row.state]
+      (filter === 'attention' && (row.needsAttention || (failed && !row.manual?.active && row.state !== 'Retry scheduled')));
+    return matches && [row.programName, row.organization, row.url, row.programId, row.state, healthLabels[row.health], row.result, String(row.lastHttpStatus ?? '')]
       .some(value => value?.toLowerCase().includes(search));
   }).sort((a, b) => {
     const watchers = b.activeWatchCount - a.activeWatchCount;

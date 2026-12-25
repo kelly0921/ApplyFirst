@@ -1,3 +1,4 @@
+import { usableDeadline } from '../src/application-deadlines.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import {
   getMonitorSignal,
@@ -373,7 +374,7 @@ function createDeliveryCatalogRow(opportunity, readiness) {
     confidence: opportunity.confidence,
     currentStatus,
     openDate: opportunity.openDate,
-    deadline: opportunity.deadline,
+    deadline: usableDeadline(opportunity.deadline, opportunity.id),
     shortDescription: opportunity.description,
     eligibilitySummary: opportunity.eligibilitySummary,
     officialUrl: opportunity.applicationUrl || opportunity.url,
@@ -448,7 +449,7 @@ function createScheduleProfile(opportunity) {
     curatedStatus: opportunity.statusReviewedAt ? mapCuratedStatus(opportunity.status) : null,
     curatedStatusReviewedAt: opportunity.statusReviewedAt || null,
     curatedOpenDate: opportunity.statusReviewedAt ? opportunity.openDate || null : null,
-    curatedDeadline: opportunity.statusReviewedAt ? opportunity.deadline || null : null,
+    curatedDeadline: opportunity.statusReviewedAt ? usableDeadline(opportunity.deadline, opportunity.id) || null : null,
   };
 
   return applyVerifiedScheduleOverride(opportunity, inferredProfile);
@@ -1241,11 +1242,11 @@ function createVerifiedScheduleOverrides() {
       discoveryCheckIntervalHours: 24,
       sourceVolatility: 'moving_cycle_page',
       discoveryQueries: [
-        createDiscoveryQuery('official_job_page', 'site:careers.sig.com/jobs/11148 "August 3, 2027"', 'Confirm the current program deadline and status.'),
+        createDiscoveryQuery('official_job_page', 'site:careers.sig.com/jobs/11148 "Discovery Program"', 'Confirm the current program deadline and status.'),
         createDiscoveryQuery('replacement_posting', 'site:careers.sig.com "Quantitative Trading" "Discovery Program 2027"', 'Find a replacement URL if the posting moves.'),
       ],
       scheduleNote:
-        'Current 2027 application is open through August 3, 2027. Keep active until the posting closes.',
+        'Verify the current application and require an explicit application cutoff. Listing expiration alone is insufficient.',
     },
   ],
   [
@@ -1261,11 +1262,11 @@ function createVerifiedScheduleOverrides() {
       discoveryCheckIntervalHours: 24,
       sourceVolatility: 'moving_cycle_page',
       discoveryQueries: [
-        createDiscoveryQuery('official_job_page', 'site:careers.sig.com/predictions/jobs/11491 "September 9, 2027"', 'Confirm the current engineering discovery deadline and status.'),
+        createDiscoveryQuery('official_job_page', 'site:careers.sig.com/predictions/jobs/11491 "Discovery Program"', 'Confirm the current engineering discovery deadline and status.'),
         createDiscoveryQuery('replacement_posting', 'site:careers.sig.com "Trading System Engineer" "Discovery Program 2027"', 'Find a replacement URL if the posting moves.'),
       ],
       scheduleNote:
-        'Current 2027 application is open through September 9, 2027. Keep active until the posting closes.',
+        'Verify the current application and require an explicit application cutoff. Listing expiration alone is insufficient.',
     },
   ],
   [
@@ -1867,7 +1868,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('official_program_notice', 'site:baincapital.com "Investors of Tomorrow" sophomore', 'Confirm future program dates or eligibility from Bain Capital.'),
       ],
       scheduleNote:
-        'The in-person deadline passed October 25, but later registrants can still attend the December 2 virtual panel. Keep active through the virtual event without reopening in-person consideration.',
+        'Both 2026 events have ended. Monitor for a new registration page.',
     },
   ],
   [

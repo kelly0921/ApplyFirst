@@ -16,6 +16,15 @@ const seed = execFileSync(process.execPath, ['scripts/export-d1-watch-seed.mjs']
   encoding: 'utf8', maxBuffer: 8_000_000,
 });
 db.exec(seed);
+for (const id of [...opportunities.filter(p => p.id.startsWith('sig-')).map(p => p.id),
+  'recurse-center', 'clickhouse-goodwork-hackathon-2027', 'bain-capital-investors-of-tomorrow']) {
+  const schedule = db.prepare('select * from source_schedule_profiles where program_id=?').get(id);
+  assert.equal(schedule.curated_deadline, null, id);
+  assert.doesNotMatch(schedule.discovery_queries_json + schedule.schedule_note, /August 3, 2027|September 9, 2027/);
+  assert.ok(!db.prepare('select deadline from program_delivery_catalog where program_id=?').get(id)?.deadline, id);
+}
+assert.equal(db.prepare('select curated_deadline from source_schedule_profiles where program_id=?')
+  .get('bank-of-america-student-leaders').curated_deadline, 'February 15, 2027 at 11:59 PM ET');
 const archived = 'code2040-fellows-program';
 assert.ok(!opportunities.some(o => o.id === archived));
 assert.equal(db.prepare('select enabled from official_sources where program_id=?').get(archived).enabled, 0);
