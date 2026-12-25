@@ -2347,3 +2347,23 @@ for (const sameDeadline of [true, false]) {
     assert.equal(w.mail.length, 0);
   });
 }
+
+for (const newerReview of [true, false]) {
+  test('recovery follows the newer evidence when an opening review ' +
+    (newerReview ? 'follows' : 'predates') + ' a closed snapshot', async t => {
+    const w = sourceRecoveryLab(t);
+    w.reply(() => new Response('Applications are closed. No longer accepting applications.'));
+    await w.check();
+    w.advance(1);
+    w.run("update source_schedule_profiles set curated_status='open', curated_status_reviewed_at=?, curated_deadline=? where program_id=?",
+      newerReview ? iso() : iso(-1), date(12), program);
+    w.reply(() => new Response('Unavailable', {status:503}));
+    await w.check();
+    w.advance(2);
+    w.reply(() => new Response('Applications are open. Apply now. Eligible students may apply by ' + date(12) + '.'));
+    const result = await w.check();
+    assert.equal(result.alertCandidates, newerReview ? 0 : 1);
+    assert.equal(w.row().failure_count, 0);
+    assert.equal(w.mail.length, 0);
+  });
+}

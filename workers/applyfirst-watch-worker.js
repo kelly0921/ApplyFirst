@@ -4577,7 +4577,7 @@ async function checkOfficialSource(env, source, options = {}) {
   const dryRun = Boolean(options.dryRun);
   const [previousSnapshot, previousAlertState] = await Promise.all([
     env.DB.prepare(
-      `select id, content_hash
+      `select id, content_hash, fetched_at
        from page_snapshots
        where official_source_id = ? and coalesce(error_message,'')=''
        order by fetched_at desc
@@ -4632,7 +4632,11 @@ async function checkOfficialSource(env, source, options = {}) {
   const previousStatus = source.status_before_failure || previousAlertState?.status || '';
   // A first readable snapshot after an outage can confirm a window already
   // published in the catalog. Restore health without announcing a new opening.
-  const confirmsKnownWindow = !previousSnapshot && source.failure_count > 0 &&
+  // An older snapshot can describe the previous intake. A newer successful
+  // check still takes precedence over the manual review, including a closure.
+  const reviewedSinceLastRead = !previousSnapshot ||
+    Date.parse(source.curated_status_reviewed_at) > Date.parse(previousSnapshot.fetched_at);
+  const confirmsKnownWindow = reviewedSinceLastRead && source.failure_count > 0 &&
     source.curated_status === 'open' && /^[a-z]+ \d{1,2}, 20\d{2}$/i.test(analysis.detectedSignal) &&
     (source.curated_deadline === analysis.detectedSignal ||
       source.curated_deadline?.startsWith(analysis.detectedSignal + ' at '));
