@@ -1,4 +1,4 @@
-import { akunaForms, confirmationKey } from './confirmed-watch.js';
+import { akunaForms, confirmationKey, prepIntakes } from './confirmed-watch.js';
 import { exploreId } from './explore.js';
 
 export const statusLabels = {
@@ -250,7 +250,7 @@ export function getMonitoringReadiness(opportunity) {
   return {
     alertable,
     blockers,
-    status: alertable ? (conditionalExplore ? 'Conditional Watch' : 'Monitoring Ready') : missing.length <= 2 ? 'Needs Setup' : 'Needs Confirmation',
+    status: alertable ? (conditionalExplore || prepIntakes.has(opportunity.id) ? 'Conditional Watch' : 'Monitoring Ready') : missing.length <= 2 ? 'Needs Setup' : 'Needs Confirmation',
     missing,
   };
 }
@@ -1639,6 +1639,7 @@ export const opportunities = [
     deliveryEnabled: false,
   },
   {
+    requiresConfirmation: true,
     id: 'codepath-career-ready-courses',
     name: 'Career-Ready Courses',
     organization: 'CodePath',
@@ -1646,7 +1647,7 @@ export const opportunities = [
     discoveryScope: 'core',
     classYears: ['All class years'],
     timing: 'Spring',
-    status: 'watching',
+    status: 'open',
     confidence: 'high',
     funding: 'Free',
     location: 'Virtual',
@@ -1654,25 +1655,22 @@ export const opportunities = [
     weeklyCommitment: '2-10 hrs/week',
     url: 'https://www.codepath.org/courses',
     previousUrl: '',
-    openDate: 'The official courses page includes Spring waitlist language and course links, but a current-cycle application window is not confirmed',
-    deadline: 'No current-cycle course deadline is confirmed',
+    openDate: 'Spring 2027 rolling admissions',
+    deadline: 'January 31, 2027 at 11:59 PM ET (placement assessments due)',
     tags: ['Technical interview prep', 'Applied AI', 'Cybersecurity', 'Web development'],
     description:
       'CodePath Career-Ready Courses are free 10-week virtual, instructor-led pathways for students building technical depth and recruiting readiness. Current Spring options include Applied AI Engineering for AI apps and open-source contributions, Technical Interview Prep for DS&A and mock interviews, Cybersecurity for Blue Team labs and incident response, and Web Development for full-stack applications.',
-    eligibilitySummary:
-      'Student eligibility, prerequisites, and prework vary by course pathway; applicants should choose the course matching their skill stage.',
+    eligibilitySummary: 'You must be 18 or older by the course start and meet US location and college enrollment or alumni requirements. Confirm the degree, major and prerequisite rules for your chosen pathway in the application.',
     experienceSummary:
       'Virtual 10-week coursework with instructor-led sessions, pathway-specific projects or labs, and roughly 2-10 hours per week depending on the course.',
-    detailBasis:
-      'The official CodePath courses page describes Applied AI Engineering, Technical Interview Prep, Cybersecurity, and Web Development, but the current fetched page does not identify one unambiguous active application cycle.',
+    detailBasis: 'Spring 2027 admissions are rolling. Submit the application early enough to finish placement assessments by January 31.',
     why:
       'Structured technical practice, portfolio projects, and recruiting preparation outside standard coursework.',
     prep:
       'Match the pathway to the next bottleneck: interview prep, AI projects, cybersecurity, or web development.',
-    sourceNote:
-      'Official CodePath courses page lists no-cost virtual 10-week pathways and Spring waitlist language. Keep this watch-only until a dated current-cycle application or deadline is confirmed.',
-    lastChecked: '2026-10-04',
-    statusReviewedAt: '2026-10-04T14:40:33.036Z',
+    sourceNote: 'The Spring 2027 application portal was checked in a browser. Recheck the course dates and application link before alerting.',
+    lastChecked: '2026-12-25',
+    statusReviewedAt: '2026-12-25T02:22:00.000Z',
   },
   {
     id: 'basta-code2career',
@@ -1708,6 +1706,7 @@ export const opportunities = [
     lastChecked: '2026-09-26',
   },
   {
+    requiresConfirmation: true,
     id: 'mlt-career-prep',
     name: 'Career Prep',
     organization: 'Management Leadership for Tomorrow',
@@ -1722,24 +1721,20 @@ export const opportunities = [
     url: 'https://mlt.smapply.org/prog/careerprep2029_application/',
     previousUrl: 'https://mlt.org/career-prep/',
     openDate: 'Career Prep 2029 applications opened June 8, 2026',
-    deadline: 'SWE/Technology priority: November 1, 2026; final deadline: January 15, 2027',
+    deadline: 'February 15, 2027 at 11:59 PM ET',
     tags: ['Career prep', 'Software engineering', 'Technology', 'Mentorship', 'Recruiting support'],
     description:
       'Management Leadership for Tomorrow Career Prep is a long-running coaching and recruiting-support program that starts in sophomore year and continues through senior year. The Software Engineering/Technology track focuses on applying computer science principles, building technical leadership, and preparing for software engineering, data, cybersecurity, web, systems, and application-development roles.',
-    eligibilitySummary:
-      'For college sophomores graduating Fall 2028 through Summer 2029 who are U.S. citizens, permanent residents, or DACA participants and are pursuing a bachelor’s degree.',
+    eligibilitySummary: 'Sophomore at an accredited four-year college pursuing a bachelor’s degree, graduating Fall 2028, Spring 2029 or Summer 2029. US citizen, permanent resident or DACA participant. Confirm business or technology interest, commitment to MLT’s mission, experience of unequal access to career resources and availability for assignments and seminars.',
     experienceSummary:
       '20+ months of personalized coaching, seminars, interview preparation, job-search guidance, professional network access, employer connections, and recruiting support.',
-    detailBasis:
-      'The official Career Prep 2029 application confirms the open application, current eligibility, track-specific priority deadlines, and January 15, 2027 final deadline.',
+    detailBasis: 'The technology priority deadline was November 1, 2026. January 15, 2027 is a general deadline. February 15 is final.',
     why:
       'High-leverage career-prep pathway for sophomores who want coaching, employer access, and structured recruiting support before internships and full-time recruiting intensify.',
-    prep:
-      'Prepare a resume, leadership examples, your target-track rationale, and evidence of commitment to MLT’s mission before the January 15 final deadline.',
-    sourceNote:
-      'Official Career Prep 2029 application says applications are open, SWE/Technology and Corporate Management have a November 1, 2026 priority deadline, and the final deadline is January 15, 2027.',
-    lastChecked: '2026-11-16',
-    statusReviewedAt: '2026-11-16T19:45:00.000Z',
+    prep: 'Prepare a resume and examples of leadership and commitment to MLT’s mission. Aim for the January 15 general round.',
+    sourceNote: 'The Career Prep 2029 portal lists February 15, 2027 as the final deadline. Priority rounds have separate dates.',
+    lastChecked: '2026-12-25',
+    statusReviewedAt: '2026-12-25T02:22:00.000Z',
   },
   {
     id: 'mlt-ascend-career-accelerator-2027',
@@ -1877,6 +1872,7 @@ export const opportunities = [
     lastChecked: '2026-08-18',
   },
   {
+    requiresConfirmation: true,
     id: 'seo-tech-developer-core',
     name: 'SEO Tech Developer',
     organization: 'SEO',
@@ -1903,9 +1899,9 @@ export const opportunities = [
       'A free intensive program for sophomore CS and software engineering students, with technical training, mentoring, interview prep, and a listed stipend.',
     prep:
       'Prepare resume, programming-language examples, and a story about why structured technical coaching will help you compete for stronger internships.',
-    sourceNote: 'SEO lists January 12 through March 1, 2027. Its linked core form still points to the closed 2026 intake. Verify the new form before sending opening alerts.',
-    lastChecked: '2026-12-19',
-    statusReviewedAt: '2026-12-19T04:22:29.008Z',
+    sourceNote: 'The updated Core page lists January 12 through March 1, 2027. The FAQ lists March 15 and the linked form is for 2026. Hold until the new Core form and dates are verified.',
+    lastChecked: '2026-12-25',
+    statusReviewedAt: '2026-12-25T02:22:00.000Z',
   },
   {
     id: 'seo-tech-developer-first-year-academy',
@@ -4100,7 +4096,7 @@ export const opportunities = [
     description:
       'ACM-W Research Conference Scholarships help students attend computing research conferences when travel funding is a barrier.',
     eligibilitySummary:
-      'Students attending eligible research conferences; application timing depends on conference dates.',
+      'For computing students attending eligible research conferences. Prior recipients cannot reapply. An advisor letter is required. February 15 applies only to conferences from April through May 2027.',
     experienceSummary:
       'Travel-support funding for conference attendance, networking, and exposure to computing research communities.',
     detailBasis: 'The February 15 deadline covers conferences from April 1 through May 31, 2027.',

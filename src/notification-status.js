@@ -1,4 +1,4 @@
-import { intakeAcceptsAlerts } from './confirmed-watch.js';
+import { intakeAcceptsAlerts, seoCoreId, coursesId } from './confirmed-watch.js';
 import { exploreId, exploreKey } from './explore.js';
 import { canUseLiveTiming, getMonitoringReadiness } from './opportunities.js';
 import { evaluateStudentDelivery, inferProgramCycleKey, matchProgramToFocus } from '../workers/proactive-delivery.js';
@@ -60,7 +60,11 @@ export function programNotice(program, email, watched, confirmed, evidence, atte
     ? 'Your Watch is saved. Activate email to receive updates.'
     : 'Activate email for My Focus recommendations and Watch alerts.', 'activate');
   if (email.classConflicts.includes(id)) return result('Class year mismatch', 'Your active class year excludes this program.', 'settings');
+  if (watched && id === seoCoreId) {
+    return result('Waiting for verification', 'Your Watch is saved. Email is on hold until the 2027 Core application and dates are verified.');
+  }
   if (watched && email.waitingForForm?.includes(id)) {
+    if (id === coursesId) return result('Waiting for verification', 'Email waits for a fresh check of the Spring 2027 dates and application link.');
     return result('Waiting for verification', 'Your Watch is saved. Email waits for a fresh check of the application form.');
   }
   const eligibility = openingEligibility(program, watched, evidence, attempts);

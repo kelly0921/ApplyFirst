@@ -4,6 +4,8 @@ compatibility_date = "2026-08-18"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
+# Keep opportunity delivery on hold until explicitly released. Monitoring and previews stay available.
+OPPORTUNITY_EMAIL_PAUSED = "true"
 WATCH_RUN_LIMIT = "25"
 AUTO_SEND_WATCHED_OPEN_ALERTS = "true"
 AUTO_ALERT_EXISTING_OPEN_ON_WATCH = "false"

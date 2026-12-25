@@ -14,9 +14,16 @@ export const akunaForms = new Map([
   [akunaSessions[2], { job: 8011610, title: 'Trading Sneak Peek Program: August 2027' }],
 ]);
 export const headstartId = 'headstart-fellowship-watch';
-export const needsLiveForm = id => id === headstartId || akunaForms.has(id);
+export const careerPrepId = 'mlt-career-prep';
+export const coursesId = 'codepath-career-ready-courses';
+export const seoCoreId = 'seo-tech-developer-core';
+export const prepIntakes = new Set([careerPrepId, coursesId, seoCoreId]);
+export const needsLiveForm = id => id === headstartId || akunaForms.has(id) || prepIntakes.has(id);
 
 const stops = new Map([
+  [careerPrepId, '2027-02-16T04:59Z'],
+  [coursesId, '2027-02-01T04:59Z'],
+  [seoCoreId, '2027-03-01'],
   [exploreId, '2027-06-01'], // Conservative review stop, not a published deadline.
   [headstartId, '2026-12-28T04:59Z'],
   // Session starts bound delivery even if the undated forms stay online.
@@ -56,13 +63,17 @@ export function intakeAcceptsAlerts(id, now = Date.now()) {
 }
 
 export function hasLiveForm(program, now = Date.now()) {
+  const id = program.programId || program.id;
+  // The Core page still links to the closed 2026 form. Release only after a new form review.
+  if (id === seoCoreId || (prepIntakes.has(id) && program.sourceError)) return false;
   const age = new Date(now).getTime() - Date.parse(program.statusEvidenceAt);
   return program.statusEvidenceType === 'source_check' && program.status === 'open' &&
-    program.latestResult === 'Verified application form' && age >= 0 && age < 86400000;
+    program.latestResult === (id === coursesId ? 'Verified Spring 2027 application link' : 'Verified application form') && age >= 0 && age < 86400000;
 }
 
 export function allowsProgramEmail(program, recipient, relationship, copyState, now) {
   if (needsLiveForm(program.programId) && (!hasLiveForm(program, now) || relationship.sessionConflict)) return false;
+  if (prepIntakes.has(program.programId) && program.deliveryRoute === 'watch_only') return false;
   const explore = program.programId === exploreId;
   if (explore && (!exploreKey(recipient.classYear) || recipient.classYear !== program.exploreYear ||
       program.cycleLabel !== exploreCycle || !exploreJobUrl(program.officialUrl) ||

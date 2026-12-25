@@ -27,7 +27,7 @@ const env = { DB: { batch: statements => statements.map(stmt => stmt.run()), pre
   };
 } } };
 const reviewed = opportunities.filter(p => p.requiresConfirmation);
-for (const id of ['seo-tech-developer-core', 'develop-for-good-student-projects',
+for (const id of ['develop-for-good-student-projects',
   'perplexity-ai-expert-advisor-fellows', 'amazon-future-engineer-scholarship',
   'acm-w-research-conference-scholarships', 'codepath-applied-ai-engineering']) {
   const route = db.prepare('select decision from program_delivery_readiness where program_id=?').get(id);
@@ -41,7 +41,7 @@ assert.ok(ey[0].tags.includes('EXP+'));
 assert.ok(!ey[0].openDate && !ey[0].deadline && !ey[0].applicationUrl);
 assert.equal(db.prepare("select enabled from official_sources where program_id='expedition-ey'").get().enabled, 0);
 assert.equal(db.prepare("select count(*) n from program_delivery_catalog where program_id='expedition-ey' and delivery_enabled=1").get().n, 0);
-assert.equal(reviewed.length, 22);
+assert.equal(reviewed.length, 25);
 for (const p of reviewed) {
   assert.ok(db.prepare(`select 1 from program_delivery_catalog where program_id=?
     and delivery_enabled=1 and verified=1 and monitoring_ready=1`).get(p.id), p.id);
@@ -56,10 +56,16 @@ for (const p of reviewed) {
     assert.ok(!p.openDate && !p.deadline);
     continue;
   }
+  if (p.id === 'seo-tech-developer-core') {
+    Object.assign(program, { statusEvidenceType:'source_check', statusEvidenceAt:'2027-01-13T12:00Z',
+      latestResult:'Verified application form' });
+    assert.ok(!allowed({}, {}, '2027-01-13T13:00Z'));
+    continue;
+  }
   if (needsLiveForm(p.id)) {
     assert.ok(!allowed(), 'catalog alone cannot confirm a form');
     Object.assign(program, { statusEvidenceType: 'source_check', statusEvidenceAt: '2026-12-18T23:00Z',
-      latestResult: 'Verified application form' });
+      latestResult: p.id === 'codepath-career-ready-courses' ? 'Verified Spring 2027 application link' : 'Verified application form' });
     assert.ok(!allowed({}, {}, '2026-12-19T23:00Z'));
   }
   assert.ok(allowed(), p.id);
@@ -70,6 +76,9 @@ for (const p of reviewed) {
   if (p.classYears.includes('Freshman')) assert.ok(!allowed({ classYear: 'Senior' }));
 }
 for (const [id, stop] of [
+  ['mlt-career-prep', '2027-02-16T04:59Z'],
+  ['codepath-career-ready-courses', '2027-02-01T04:59Z'],
+  ['seo-tech-developer-core', '2027-03-01'],
   ['headstart-fellowship-watch', '2026-12-28T04:59Z'],
   ['akuna-trading-sneak-peek-2027-may', '2027-05-24'],
   ['akuna-trading-sneak-peek-2027-august', '2027-08-16'],

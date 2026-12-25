@@ -1,9 +1,12 @@
+import { programNotice } from '../src/notification-status.js';
+import { opportunities } from '../src/opportunities.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { loadReviewPages, sourceDecisions, filterInbox, buildReviewInbox } from '../src/review-inbox.js';
 import worker from '../workers/applyfirst-watch-worker.js';
 import { engagementMetrics } from '../workers/beta-metrics.js';
 import { buildAccessEmail } from '../workers/access-emails.js';
@@ -48,6 +51,7 @@ function lab(t, isCapture = false) {
   const unexpected = [];
   t.mock.method(globalThis, 'fetch', async (input, options) => {
     const url = String(input.url || input);
+    if (pages.get(url) instanceof Response) return pages.get(url).clone();
     if (pages.has(url)) return new Response(pages.get(url), { headers: { 'content-type': 'text/html' } });
     if (isCapture && url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
       const action = options.body.get('response') === 'recovery-check' ? 'recovery' : 'waitlist';
@@ -201,6 +205,301 @@ async function verifyMail(l, message, entry) {
   assert.equal((await l.request(invalid)).status, 403);
   return unsubscribe;
 }
+
+test('Review loads every page with tied timestamps, includes held alerts and excludes mirrored source tasks', async t => {
+  const w = lab(t);
+  w.publish('watching');
+  const src = w.one('select id from official_sources where program_id=?',program).id;
+  w.run("insert into source_checks(id,program_id,official_source_id,result,review_decision) values('check',?,?,'Closed','Monitor')",program,src);
+  w.run("insert into program_alert_states(program_id,official_source_id,status) values(?,?,'closed')",program,src);
+  for (let i=0;i<205;i++) {
+    const id = String(i).padStart(3,'0');
+    w.run("insert into discovery_candidates(id,program_id,official_source_id,candidate_url,created_at) values(?,?,?,?,'2026-01-01')",
+      id,program,src,'https://official.example.invalid/'+id);
+    w.run(`insert into new_program_candidates(id,dedupe_key,program_name,organization,official_url,evidence_note,fit_reason,first_seen_at,last_seen_at,updated_at)
+      values(?1,?1,?1,'Demo','https://example.invalid','Note','Fit','2026','2026','2026')`,id);
+    if (i<55) w.run("insert into alert_candidates(id,program_id,official_source_id,source_check_id,title,created_at) values(?,?,?,'check','Alert','2026')",id,program,src);
+  }
+  const urls=await loadReviewPages(w.api,'/watch/discovery/candidates?limit=100');
+  const leads=await loadReviewPages(w.api,'/watch/program-candidates?status=all&limit=200');
+  const alerts=await loadReviewPages(w.api,'/watch/candidates');
+  const ready=await w.api('/watch/readiness');
+  const sources=sourceDecisions(ready);
+  assert.equal(ready.needsAttention,1);
+  assert.equal(sources.length,0);
+  assert.deepEqual([urls.total,leads.activeCount,alerts.totalPending],[205,205,55]);
+  assert.ok(alerts.candidates.every(item=>item.holdReason));
+  const rows=buildReviewInbox({sources,alerts:alerts.candidates,research:leads.candidates,urls:urls.candidates});
+  assert.equal(rows.length,465);
+  assert.equal(new Set(rows.map(row=>row.key)).size,465);
+  assert.equal(filterInbox(rows,'url','invalid/204').length,1);
+  assert.equal((await w.request('/watch/candidates?offset=-1')).status,400);
+  const item=urls.candidates[0];
+  const path='/watch/discovery/candidates/'+item.id+'/review';
+  const input={status:'rejected',expectedVersion:item.updated_at,expectedSource:item.currentOfficialUrl};
+  assert.equal((await w.request(path,{...input,expectedSource:'https://other.invalid'})).status,409);
+  await w.api(path,input);
+  assert.equal((await w.request(path,{...input,status:'accepted'})).status,409);
+  assert.equal((await w.api('/watch/discovery/candidates')).total,204);
+  assert.equal(w.mail.length,0);
+});
+
+function sourceRecoveryLab(t) {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00Z') });
+  const w = lab(t);
+  const url = w.publish('watching', { age: 60 });
+  const requests = [];
+  let respond = () => new Response('Temporary outage', {status:503});
+  t.mock.method(globalThis,'fetch',async input => {
+    requests.push(String(input));
+    return respond();
+  });
+  const row = () => w.one('select o.*,p.next_check_at,p.next_discovery_at from official_sources o join source_schedule_profiles p on p.official_source_id=o.id where o.program_id=?', program);
+  return {...w, row, requests, url, reply: fn => { respond = fn; },
+    check: (options={}) => w.api('/watch/run',{programIds:[program],...options}),
+    advance: hours => t.mock.timers.setTime(Date.now()+hours*3600000),
+    health: async () => (await w.api('/watch/readiness')).groups.flatMap(group=>group.items).find(item=>item.programId===program)};
+}
+
+test('source recovery retries transient failures on cron, escalates and restores normal cadence', async t => {
+  const w = sourceRecoveryLab(t);
+  const initial = w.row();
+  await w.check({dryRun:true});
+  assert.deepEqual(w.row(),initial);
+  await w.check();
+  assert.equal(w.row().last_http_status,503);
+  assert.equal(w.row().next_check_at,iso(2/24));
+  assert.equal(w.row().next_discovery_at,initial.next_discovery_at);
+  assert.equal((await w.health()).state,'Retry scheduled');
+  await w.cron();
+  assert.equal(w.requests.length,2);
+  w.advance(2);
+  await w.cron();
+  assert.equal(w.row().next_check_at,iso(6/24));
+  w.advance(6);
+  await w.cron();
+  assert.equal(w.row().failure_count,3);
+  assert.equal((await w.health()).needsAttention,true);
+  w.reply(()=>new Response('The program is closed. Applications are no longer accepted.'));
+  w.advance(24);
+  await w.cron();
+  assert.equal(w.row().failure_count,0);
+  assert.equal(w.row().last_error_message,'');
+  assert.equal(w.row().last_http_status,200);
+  assert.equal((await w.health()).recovery,null);
+  assert.equal(w.row().retry_not_before,null);
+  assert.equal(w.mail.length,0);
+});
+
+test('source recovery shares host cooldowns and honors Retry-After even for forced checks',async t=>{
+  const w=sourceRecoveryLab(t);
+  w.publish('watching',{id:second});
+  w.run('update source_schedule_profiles set next_check_at=null where program_id in (?,?)',program,second);
+  w.reply(()=>new Response('',{status:429,headers:{'Retry-After':'86400'}}));
+  const result=await w.check({programIds:[program,second]});
+  assert.equal(result.checked,1);
+  assert.equal(result.deferred.length,1);
+  assert.equal(result.deferred[0].until,iso(1));
+  assert.equal((await w.check({force:true,dryRun:true})).checked,0);
+  assert.equal(w.requests.length,1);
+  w.advance(24);
+  w.reply(()=>new Response('Applications are closed.'));
+  await w.cron();
+  assert.equal(w.requests.length,3);
+  assert.equal(w.row().failure_count,0);
+  assert.equal(w.mail.length,0);
+});
+
+test('source recovery escalates blocked, missing and misleading responses without switching URLs',async t=>{
+  const w=sourceRecoveryLab(t);
+  for (const [status,body] of [[403,'Access denied'],[404,'Not found'],[200,'Just a moment...'],[200,'']]) {
+    w.reply(()=>new Response(body,{status}));
+    const result=await w.check();
+    assert.equal(result.alertCandidates,0);
+    assert.equal(result.changed,0);
+    assert.equal(w.row().last_http_status,status);
+    assert.equal(w.row().url,w.url);
+    assert.equal((await w.health()).needsAttention,true);
+  }
+  assert.equal(w.row().failure_count,4);
+  w.run("update official_sources set url='https://example.invalid/replacement' where program_id=?",program);
+  assert.equal(w.row().failure_count,0);
+  assert.equal(w.row().last_http_status,null);
+  assert.equal(w.row().next_check_at,null);
+  assert.equal(w.mail.length,0);
+});
+
+test('source recovery prioritizes watched timeouts without repeating a pre-outage opening',async t=>{
+  const w=sourceRecoveryLab(t);
+  const user=w.person('recovery');
+  await user.watch();
+  await user.activate();
+  const page=()=>new Response('Applications are open. Apply now. Eligible students may apply by '+date(12)+'.');
+  w.reply(page);
+  assert.equal((await w.check()).alertCandidates,1);
+  w.advance(1);
+  w.reply(()=>{throw 'Official source fetch timed out.'});
+  const outage=await w.check();
+  assert.equal(outage.alertCandidates,0);
+  assert.equal(outage.changed,0);
+  assert.equal(w.row().next_check_at,iso(1/24));
+  assert.equal(w.row().status_before_failure,'open');
+  w.advance(1);
+  w.reply(page);
+  const restored=await w.check();
+  assert.equal(restored.alertCandidates,0);
+  assert.equal(restored.changed,0);
+  assert.equal(w.one('select count(*) n from alert_candidates').n,1);
+  assert.equal(w.mail.length,0);
+});
+
+function discoveryLab(t, time = '2026-12-24T13:00:00Z') {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(time) });
+  const w = lab(t);
+  Object.assign(w.env, { AUTO_DISCOVERY_SEARCH_ENABLED: 'true', BRAVE_SEARCH_API_KEY: 'simulation' });
+  w.run('update official_sources set enabled=1 where program_id=?', exploreId);
+  w.run('update source_schedule_profiles set next_discovery_at=null where program_id=?', exploreId);
+  const requests = [];
+  let respond = () => Response.json({ web: { results: [] } });
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    assert.equal(url.hostname, 'api.search.brave.com');
+    requests.push(url.searchParams.get('q'));
+    return respond();
+  });
+  return { ...w, requests, reply: fn => { respond = fn; },
+    search: (body = {}) => w.api('/watch/discovery/search', { dryRun: true, force: true, ...body }) };
+}
+
+test('discovery 402 stops the batch, blocks forced previews and noon research, then recovers', async t => {
+  const w = discoveryLab(t);
+  w.reply(() => new Response('sensitive provider payload', {status: 402}));
+  await w.cron();
+  assert.equal(w.requests.length, 1);
+  const history = await w.api('/watch/history');
+  assert.equal(history.discoveryQuota.reason, 'provider_quota');
+  assert.equal(history.discoveryQuota.retryAt, '2027-01-01T00:00:00.000Z');
+  assert.equal(history.searchRuns[0].errorCount, 1);
+  assert.equal(history.searchRuns[0].searchedQueries, 1);
+  assert.equal(w.one('select next_discovery_at from source_schedule_profiles where program_id=?', exploreId).next_discovery_at, null);
+  assert.doesNotMatch(JSON.stringify(w.one('select * from discovery_search_runs')), /sensitive provider/);
+  assert.equal((await w.search()).status, 'paused');
+  assert.equal((await w.request('/watch/discovery/search', {provider:'tavily'})).status, 400);
+  t.mock.timers.setTime(Date.parse('2026-12-25T12:00Z'));
+  await w.cron();
+  assert.equal(w.requests.length, 1);
+  assert.equal(w.one('select count(*) n from discovery_search_runs').n, 1);
+  t.mock.timers.setTime(Date.parse('2027-01-01T00:00Z'));
+  w.reply(() => Response.json({web:{results:[]}}));
+  await w.cron();
+  assert.equal(w.requests.length, 3);
+  const recovered = (await w.api('/watch/history')).discoveryQuota;
+  assert.equal(recovered.reason, null);
+  assert.equal(recovered.month, 2);
+  assert.equal(w.mail.length, 0);
+});
+
+test('discovery noon research shares the rate limit and honors Retry-After', async t => {
+  const w = discoveryLab(t, '2026-12-24T12:00Z');
+  w.reply(() => new Response('', {status:429, headers:{'Retry-After':'7200'}}));
+  await w.cron();
+  assert.equal(w.requests.length, 1);
+  assert.equal(w.one('select trigger from discovery_search_runs').trigger, 'applied_ai');
+  assert.equal((await w.search()).quota.retryAt, '2026-12-24T14:00:00.000Z');
+  assert.equal(w.requests.length, 1);
+});
+
+test('discovery overlapping previews cannot spend the last available request twice', async t => {
+  const w = discoveryLab(t);
+  w.run("insert into discovery_limits(provider,day_key,day_count,month_count) values('brave','2026-12-24',19,599)");
+  await Promise.all([w.search(), w.search()]);
+  assert.equal(w.requests.length,1);
+  const state = (await w.api('/watch/history')).discoveryQuota;
+  assert.equal(state.month,600);
+  assert.equal(state.reason,'monthly_limit');
+  assert.equal((await w.search()).status,'paused');
+  assert.equal(w.requests.length,1);
+});
+
+test('discovery reserves room for the afternoon and resets daily usage without resetting the month', async t => {
+  const w = discoveryLab(t, '2026-12-24T09:00Z');
+  w.run("insert into discovery_limits(provider,day_key,day_count,month_count) values('brave','2026-12-24',10,100)");
+  assert.equal((await w.search()).quota.reason,'paced');
+  t.mock.timers.setTime(Date.parse('2026-12-24T12:00Z'));
+  await w.cron();
+  assert.equal(w.requests.length,3);
+  assert.equal(w.one("select count(*) n from discovery_search_runs where trigger='applied_ai'").n,1);
+  w.run('update discovery_limits set day_count=20');
+  assert.equal((await w.search()).quota.reason,'daily_limit');
+  t.mock.timers.setTime(Date.parse('2026-12-25T09:00Z'));
+  const quota = (await w.search()).quota;
+  assert.equal(quota.today,2);
+  assert.equal(quota.month,105);
+});
+
+test('discovery reuses equivalent searches across programs and preserves legacy damaged log rows', async t => {
+  const w = discoveryLab(t);
+  w.run('update official_sources set enabled=1 where program_id=?', program);
+  w.run("update source_schedule_profiles set current_phase='active',source_volatility='moving_cycle_page', discovery_queries_json=?", JSON.stringify(['shared search','shared  search']));
+  const result = await w.search();
+  assert.equal(result.searchedPrograms,2);
+  assert.equal(result.reusedQueries,1);
+  assert.equal(w.requests.length,1);
+  w.run("insert into discovery_search_runs(id,provider,status,raw_summary_json) values('old','brave','completed','{bad')");
+  const history = await w.api('/watch/history');
+  assert.equal(history.searchRuns.find(r => r.id==='old').detailsAvailable,false);
+  assert.equal(history.searchRuns.find(r => r.id!=='old').reusedQueries,1);
+  assert.equal(w.mail.length,0);
+});
+
+test('discovery logs remain valid beyond 5000 characters, with exact counts and no raw provider data', async t => {
+  const w = discoveryLab(t);
+  const queries = Array.from({length:8}, (_,i) => ({intent:'search-' + 'a'.repeat(60),query:'query ' + i}));
+  w.run('update official_sources set enabled=1');
+  w.run("update source_schedule_profiles set current_phase='active',source_volatility='moving_cycle_page',discovery_queries_json=?",JSON.stringify(queries));
+  w.reply(() => Response.json({web:{results:[{title:'unrelated private result', url:'https://unrelated.invalid/job'}]}}));
+  const result = await w.search({limit:20,maxQueriesPerProgram:8});
+  assert.equal(result.searchedQueries,8);
+  assert.equal(result.searchedPrograms,20);
+  assert.equal(result.reusedQueries,152);
+  const row = w.one('select raw_summary_json as data, json_valid(raw_summary_json) as valid from discovery_search_runs');
+  assert.equal(row.valid,1);
+  assert.ok(row.data.length>5000);
+  assert.doesNotMatch(row.data,/unrelated private result/);
+  const {searchRuns:[run]} = await w.api('/watch/history');
+  assert.equal(run.ignoredResults,160);
+  assert.equal(run.reusedQueries,152);
+  assert.equal(run.detailsAvailable,true);
+  assert.equal(run.dryRun,true);
+});
+
+test('discovery network errors are sanitized and recover after the cooldown', async t => {
+  const w = discoveryLab(t);
+  w.reply(() => { throw new Error('private details'); });
+  const failed = await w.search();
+  assert.equal(failed.quota.reason,'provider_error');
+  assert.doesNotMatch(JSON.stringify(failed),/private details/);
+  assert.equal((await w.search()).status,'paused');
+  assert.equal(w.requests.length,1);
+  t.mock.timers.setTime(Date.parse('2026-12-24T13:30Z'));
+  w.reply(() => Response.json({web:{results:[]}}));
+  assert.equal((await w.search()).status,'completed');
+  assert.equal(w.requests.length,3);
+});
+
+test('discovery migration carries forward existing usage and an active 402', t => {
+  const w = lab(t);
+  w.run("insert into discovery_search_runs(id,provider,status,raw_summary_json,searched_queries) values('old','brave','failed','Brave Search returned HTTP 402',21)");
+  const migration = readFileSync('cloudflare/d1/026_discovery_limits.sql','utf8');
+  w.db.exec(migration);
+  w.db.exec(migration);
+  const old = w.one("select json_extract(raw_summary_json,'$.legacyFragment') fragment from discovery_search_runs where id='old'");
+  assert.equal(old.fragment,'Brave Search returned HTTP 402');
+  const row = w.one('select * from discovery_limits');
+  assert.equal(row.reason,'provider_quota');
+  assert.equal(row.month_count,21);
+  assert.equal(row.day_count,21);
+});
 
 test('Explore discovery searches both years off season and switches to daily in August', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-24T10:00Z') });
@@ -1016,6 +1315,10 @@ test('SEO schedules a January 12 check without treating Academy applications as 
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-11T18:00:00Z') });
   const l = lab(t);
   const id = 'seo-tech-developer-core';
+  const u = l.person('core');
+  await u.watch(true,id);
+  await u.activate({classYear:'Sophomore'});
+  l.ageProfiles();
   l.run('update official_sources set enabled=1 where program_id=?', id);
   l.run('update program_delivery_catalog set delivery_enabled=1 where program_id=?', id);
   l.pages.set('https://tech.seo-usa.org/', 'Submit your application from January 12, 2027 – March 1, 2027. Apply now. ' +
@@ -1028,7 +1331,98 @@ test('SEO schedules a January 12 check without treating Academy applications as 
   await check();
   assert.equal(l.one('select status from program_alert_states where program_id=?', id).status, 'needs_review');
   assert.equal(l.one('select count(*) n from alert_candidates').n, 0);
+  await l.cron();
+  const status = (await u.status()).emailStatus;
+  assert.ok(status.readyIds.includes(id) && status.waitingForForm.includes(id) && !status.focusIds.includes(id));
+  assert.match(programNotice(opportunities.find(p=>p.id===id),status,true,true).text,/2027 Core/);
+  assert.ok((await l.api('/watch/notification-history?view=decisions&q=core_2027_form_pending')).rows.length);
+  assert.equal(l.mail.length,0);
 });
+
+test('ACM-W remains monitoring only even with an open source and a subscriber', async t => {
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2027-01-11T18:00Z')});
+  const l = lab(t);
+  const id = 'acm-w-research-conference-scholarships';
+  const u = l.person('conference');
+  await u.watch(true,id);
+  await u.activate();
+  l.ageProfiles();
+  l.run('update official_sources set enabled=1 where program_id=?', id);
+  l.run('update program_delivery_catalog set delivery_enabled=1 where program_id=?',id);
+  l.pages.set('https://women.acm.org/scholarships/', 'Applications are open. Eligible students apply by February 15, 2027.');
+  await l.api('/watch/run',{force:true,programIds:[id]});
+  await l.cron();
+  const status = (await u.status()).emailStatus;
+  assert.ok(!status.readyIds.includes(id) && !status.focusIds.includes(id));
+  assert.equal(programNotice(opportunities.find(p=>p.id===id),status,true,false).label,'Monitoring only');
+  assert.ok((await l.api('/watch/notification-history?view=decisions&q='+id)).rows
+    .some(row=>row.items.some(item=>item.reason.includes('Review category'))));
+  // A previously queued alert also remains held in manual review.
+  l.run(`insert into alert_candidates(id,program_id,official_source_id,source_check_id,title,candidate_type)
+    select 'old-funding',program_id,official_source_id,id,'Funding','opening'
+    from source_checks where program_id=? limit 1`,id);
+  l.run("update program_alert_states set last_alert_candidate_id='old-funding', status='open' where program_id=?",id);
+  assert.match((await l.api('/watch/candidates/old-funding/send',{dryRun:false})).blockedReason,/Review category/);
+  assert.equal(l.mail.length,0);
+});
+
+for (const id of ['codepath-career-ready-courses','mlt-career-prep']) {
+  test(id + ' sends once after current intake verification only to confirmed Watch', async t => {
+    t.mock.timers.enable({ apis:['Date'], now:Date.parse('2026-12-26T12:00Z') });
+    const l = lab(t);
+    const courses = id.startsWith('codepath');
+    const a = l.person('confirmed');
+    const b = l.person('focus');
+    const c = l.person('legacy');
+    const d = l.person('older');
+    for (const user of [a,c,d]) await user.watch(true,id);
+    l.run("update beta_program_watches set eligibility_key=null where workspace_id='legacy'");
+    for (const user of [a,b,c,d]) await user.activate({ classYear: user===d ? 'Senior' : 'Sophomore' });
+    if (courses) l.run("update watch_requests set unsubscribed_at=? where workspace_id='older'",iso());
+    l.ageProfiles();
+    l.run('update program_delivery_catalog set delivery_enabled=1 where program_id=?',id);
+    l.run('update official_sources set enabled=1 where program_id=?',id);
+    const url = l.one('select url from official_sources where program_id=?',id).url;
+    const check = () => l.api('/watch/run',{force:true,programIds:[id],dryRun:false});
+    const page = courses ? 'Apply for Spring 2027. Apply by Jan 31. Placement assessments are due by 11:59pm ET on January 31, 2027. ' +
+      '<a href="https://applications.codepath.org/">Apply</a>' :
+      '2029 Career Prep Application. Deadline Feb 15 2027 11:59 PM (EST). Priority deadline November 1, 2026. ' +
+      'Jan 15th, 2027 - General Feb 15th - Final. College sophomore graduating in Fall 2028. <a href="/prog/296016/apply/">Apply</a>';
+    const endpoint = 'https://apply.codepath.org/organizations/codepathorg/application/oneapp-funnel/versions/general/requirements';
+    if (courses) l.pages.set('https://applications.codepath.org/', Response.redirect('https://example.invalid/old',302));
+    l.pages.set(url,courses ? page : page.replace('2029','2028'));
+    await check();
+    await l.deliver();
+    assert.equal(l.mail.length,0);
+    assert.ok((await a.status()).emailStatus.waitingForForm.includes(id));
+    if (courses) {
+      l.pages.set('https://applications.codepath.org/', Response.redirect(endpoint,302));
+      l.pages.set(endpoint+'/', '<script src="/static/frontend/browser/main.js?v=123"></script>');
+    }
+    l.pages.set(url,page);
+    await check();
+    assert.equal(l.one('select status from program_alert_states where program_id=?',id).status,'open');
+    const status = (await a.status()).emailStatus;
+    assert.ok(!status.waitingForForm.includes(id) && !status.focusIds.includes(id));
+    const record = opportunities.find(p=>p.id===id);
+    assert.equal(programNotice(record,status,true,true).label,'Watch email on');
+    assert.equal(programNotice(record,status,true,false).action,'confirm');
+    assert.equal(programNotice(record,status,false,false).label,'Watch required');
+    await l.cron();
+    await l.cron();
+    assert.deepEqual(l.mail.map(m=>m.to),[a.email]);
+    assert.match(l.mail[0].text,courses ? /January 31/ : /February 15/);
+    const trace = (await l.api('/watch/notification-history?view=decisions&q='+id)).rows.flatMap(r=>r.items);
+    for (const reason of ['eligibility_confirmation_required','watch_only','fresh_application_check_required','sent'])
+      assert.ok(trace.some(item=>item.reason===reason),reason);
+    const candidate = l.one('select id from alert_candidates where program_id=?',id);
+    assert.equal((await l.request('/watch/candidates/'+candidate.id+'/send',{dryRun:false})).status,409);
+    l.pages.set(url,page+' Applications closed.');
+    await check();
+    assert.ok((await a.status()).emailStatus.waitingForForm.includes(id));
+    assert.equal(l.mail.length,1);
+  });
+}
 
 for (const id of [headstartId, ...akunaForms.keys()]) {
   test(id + ' requires a live form, explicit Watch and eligible session', async t => {
@@ -1094,6 +1488,7 @@ test('provider failure retries once with valid links and no duplicate after reco
   await l.cron();
   assert.equal(l.mail.length, 0);
   assert.equal(l.one('select status from proactive_delivery_batches').status, 'failed');
+  assert.equal((await l.api('/watch/notification-history?view=decisions&q=failed')).rows[0].items.find(x => x.program === program).reason,'failed');
   l.reject(false);
   await l.cron();
   await l.cron();
@@ -1715,20 +2110,193 @@ test('manual deadline respects opening-only and deadline preferences', async t =
   l.run("update program_alert_states set status='deadline',review_decision='Deadline Candidate' where program_id=?", program);
   const preview = await l.api(path, { dryRun: true });
   assert.equal(preview.recipients, 0);
-  await l.api(path, { dryRun: false });
+  assert.equal((await l.request(path, { dryRun: false })).status, 409);
   assert.equal(l.mail.length, 0);
   l.run("update watch_requests set send_timing='openAndDeadline' where workspace_id='manual'");
-  await l.api(path, { dryRun: false });
+  const updated = await l.api(path, { dryRun: true });
+  await l.api(path, { dryRun: false, confirmation: { ...updated.preview, sourceVerified: true } });
   assert.equal(l.mail.length, 1);
   assert.match(l.mail[0].subject, /deadline/i);
 });
 
 test('manual candidate preview stays silent and authorized send delivers once', async t => {
   const { l, path } = await manualCandidate(t);
-  await l.api(path, { dryRun: true });
+  const result = await l.api(path, { dryRun: true });
   assert.equal(l.mail.length, 0);
-  await l.api(path, { dryRun: false });
+  assert.equal(result.preview.count, 1);
+  assert.equal(result.variants.length, 1);
+  assert.doesNotMatch(JSON.stringify(result), /manual@example|href=|unsubscribeToken|requestId=/);
+  const confirmation = { ...result.preview, sourceVerified: true };
+  for (const patch of [{ sourceVerified: false }, { token: 'a'.repeat(64) }, { count: 2 }, { expiresAt: 1 }]) {
+    assert.equal((await l.request(path, { dryRun: false, confirmation: { ...confirmation, ...patch } })).status, 409);
+  }
+  assert.equal((await l.request(path, {})).status, 400);
+  assert.equal((await l.request(path, { dryRun: false, trigger: 'auto' })).status, 409);
+  assert.equal(l.mail.length, 0);
+  await l.api(path, { dryRun: false, confirmation });
+  assert.equal(l.mail[0].subject, result.variants[0].subject);
+  assert.equal(l.mail[0].html.replace(/ href="[^"]*"/g, ''), result.variants[0].html);
+  const replay = await l.api(path, { dryRun: false, confirmation });
+  assert.ok(replay.blockedReason);
   await l.cron();
   assert.equal(l.mail.length, 1);
   await verifyMail(l, l.mail[0], 'watched_program_alert');
+});
+
+test('manual preview cannot be reused after an address swap, unwatch or content change', async t => {
+  const { l, path, id } = await manualCandidate(t);
+  const result = await l.api(path, { dryRun: true });
+  const send = () => l.request(path, { dryRun: false, confirmation: { ...result.preview, sourceVerified: true } });
+  l.run("update watch_requests set email='other@example.invalid' where workspace_id='manual'");
+  assert.equal((await send()).status, 409);
+  l.run("update watch_requests set email='manual@example.invalid' where workspace_id='manual'");
+  l.run("update alert_candidates set title='Changed' where id=?", id);
+  assert.equal((await send()).status, 409);
+  l.run("update beta_program_watches set is_watching=0 where workspace_id='manual'");
+  const empty = await l.api(path, { dryRun: true });
+  assert.equal(empty.preview.count, 0);
+  assert.equal((await send()).status, 409);
+  const review = '/watch/candidates/' + id + '/review';
+  assert.equal((await l.request(review, { decision: 'approve' })).status, 409);
+  const approval = await l.api(review, { decision: 'approve', confirmation: { ...empty.preview, sourceVerified: true } });
+  assert.equal(approval.status, 'approved_no_recipients');
+  assert.equal(l.mail.length, 0);
+});
+
+test('monitoring counts saved fetches for enabled sources and scopes previews to a single page', async t => {
+  const l = lab(t);
+  const url = l.publish('watching');
+  l.pages.set(url, 'Applications are closed.');
+  const { id } = l.one('select id from official_sources where program_id=? and enabled=1', program);
+  const disabled = l.one('select id from official_sources where enabled=0 limit 1').id;
+  for (const [key, source, day, code, error] of [
+    ['healthy', id, -1, 200, null], ['redirect', id, -1, 302, ''],
+    ['failed', id, -1, 503, null], ['blocked', id, -1, 200, 'Blocked'],
+    ['old', id, -8, 200, null], ['inactive', disabled, -1, 200, null],
+  ]) {
+    l.run('insert into page_snapshots (id,official_source_id,fetched_at,http_status,error_message,content_hash,normalized_text) values (?,?,?,?,?,?,?)',
+      key, source, iso(day), code, error, key, 'Sample');
+  }
+  const queue = await l.api('/watch/readiness');
+  assert.deepEqual(queue.fetchHistory, [{ day: iso(-1).slice(0, 10), checks: 4, successful: 2 }]);
+  assert.ok(queue.groups.flatMap(g => g.items).some(item => item.sourceId === id));
+  const input = { programIds: [program], dryRun: true, sourceId: id };
+  assert.equal((await l.api('/watch/run', input)).checked, 1);
+  assert.equal((await l.api('/watch/run', { ...input, sourceId: 'different' })).checked, 0);
+  assert.equal((await l.request('/watch/run', { ...input, dryRun: false })).status, 400);
+  assert.deepEqual((await l.api('/watch/readiness')).fetchHistory, queue.fetchHistory);
+  assert.equal(l.mail.length, 0);
+});
+
+test('notification history protects references, merges immediate records and keeps standalone channels', async t => {
+  const { l, path } = await manualCandidate(t);
+  const history = '/watch/notification-history';
+  const count = () => l.one('select count(*) n from notification_decisions').n;
+  const before = count();
+  const preview = await l.api(path, { dryRun:true });
+  assert.equal(count(),before);
+  assert.ok([401,403].includes((await l.request(history,undefined,false)).status));
+  await l.api(path, { dryRun:false, confirmation:{ ...preview.preview,sourceVerified:true } });
+  assert.equal(l.one('select count(*) n from alert_deliveries').n,1);
+  const { rows } = await l.api(history);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].programs,program);
+  assert.equal(rows[0].status,'sent');
+  const decisions = await l.api(history+'?view=decisions&q='+rows[0].id);
+  assert.equal(decisions.rows[0].route,'manual_watch');
+  assert.equal(decisions.rows[0].items[0].reason,'sent');
+  assert.doesNotMatch(JSON.stringify([rows,decisions]),/@|unsubscribe|destination|provider_message/i);
+  l.run("insert into alert_deliveries(id,alert_candidate_id,watch_request_id,channel,destination,status) select 'sms',alert_candidate_id,watch_request_id,'phone','5555555555','failed' from alert_deliveries");
+  assert.equal((await l.api(history)).rows.length,2);
+  assert.equal((await l.api('/watch/history')).alertDeliveries.length,2);
+  assert.equal((await l.api(history+'?q=failed')).rows[0].channel,'phone');
+});
+
+test('scheduler explains Watch, Focus, duplicate, cap and excluded Watch decisions without dry run writes', async t => {
+  const l = lab(t);
+  const u = l.person('trace');
+  await u.watch();
+  await u.activate();
+  l.ageProfiles();
+  const history = '/watch/notification-history';
+  const latest = async () => (await l.api(history+'?view=decisions')).rows[0];
+  await l.cron();
+  assert.ok((await latest()).items.some(x=>x.program===program && x.reason==='Source disabled'));
+  l.publish();
+  l.publish('open',{id:second, deadline:'Rolling'});
+  const before = await latest();
+  await l.api('/delivery/run',{dryRun:true});
+  assert.deepEqual(await latest(),before);
+  await l.cron();
+  const decision = await latest();
+  assert.ok(l.one('select id from proactive_delivery_runs where id=?',decision.runId));
+  const sent = decision.items.find(x=>x.reason==='sent');
+  assert.equal(sent.path,'Watch');
+  assert.equal((await l.api(history)).rows[0].id,sent.batch);
+  await l.cron();
+  const items = (await latest()).items;
+  assert.ok(items.some(x=>x.path==='Watch' && x.reason==='already_sent'), JSON.stringify(items));
+  assert.ok(items.some(x=>x.path==='Focus' && x.reason==='frequency_capped'), JSON.stringify(items));
+  l.run("update notification_decisions set created_at='2001-01-01'");
+  await l.cron();
+  assert.equal(l.one('select count(*) n from notification_decisions').n,1);
+  l.run("insert into notification_decisions(run_id,trigger,outcome,details) select 'test','test','held','[]' from program_delivery_catalog limit 21");
+  assert.equal((await l.api(history+'?view=decisions&q=held')).more,true);
+  assert.equal((await l.api(history+'?view=decisions&q=held&offset=20')).rows.length,1);
+  assert.equal(l.mail.length,1);
+});
+
+test('a catalog hold is visible without delivery and a preview never creates a decision', async t => {
+  const {l,path} = await manualCandidate(t);
+  l.run('update program_delivery_catalog set delivery_enabled=0 where program_id=?',program);
+  const decisions = () => l.api('/watch/notification-history?view=decisions&q=held');
+  const preview = await l.api(path,{dryRun:true});
+  assert.equal(preview.blockedReason,'Delivery disabled by catalog');
+  assert.equal((await decisions()).rows.length,0);
+  await l.api(path,{dryRun:false});
+  assert.equal((await decisions()).rows[0].items[0].reason,preview.blockedReason);
+  assert.equal(l.mail.length,0);
+});
+
+test('a failed diagnostic write cannot requeue or duplicate an accepted email', async t => {
+  const l = lab(t);
+  const user = l.person('logging');
+  await user.watch();
+  await user.activate();
+  l.ageProfiles();
+  l.publish();
+  l.db.exec('drop table notification_decisions');
+  const warnings = [];
+  t.mock.method(console,'warn',(...args)=>warnings.push(args));
+  await l.cron();
+  await l.cron();
+  assert.equal(l.mail.length,1);
+  assert.equal((await l.api('/watch/notification-history')).rows.length,1);
+  assert.match(JSON.stringify(warnings),/decision log unavailable/);
+  assert.doesNotMatch(JSON.stringify(warnings),/@|token/i);
+});
+
+test('release pause blocks manual, scheduled and setup emails while monitoring and previews remain live', async t => {
+  const {l,path} = await manualCandidate(t);
+  l.env.OPPORTUNITY_EMAIL_PAUSED = 'true';
+  l.env.AUTO_SEND_WATCHED_OPEN_ALERTS = 'true';
+  l.env.AUTO_ALERT_EXISTING_OPEN_ON_WATCH = 'true';
+  const preview = await l.api(path,{dryRun:true});
+  assert.equal(preview.preview.count,1);
+  assert.equal((await l.request(path,{dryRun:false,confirmation:{...preview.preview,sourceVerified:true}})).status,409);
+  assert.equal((await l.request('/delivery/run',{dryRun:false,force:true})).status,409);
+  assert.equal((await l.api('/delivery/run',{dryRun:true})).dryRun,true);
+  assert.equal((await l.api('/watch/status')).deliveryConfig.opportunityEmailPaused,true);
+  const url=l.publish('watching',{id:second,age:60});
+  l.pages.set(url,'Applications are open. Eligible students apply now. Apply by '+date(10)+'.');
+  const user=l.person('paused');
+  await user.watch(true,second);
+  await user.activate();
+  l.run('update source_schedule_profiles set next_check_at=? where program_id=?',iso(-1),second);
+  const tasks=[];
+  await worker.scheduled({cron:'*/30 * * * *',scheduledTime:Date.now()},l.env,{waitUntil:p=>tasks.push(p)});
+  await Promise.all(tasks);
+  assert.ok(l.one('select id from source_checks where program_id=?',second));
+  assert.equal(l.mail.length,0);
+  assert.equal(l.batches().length,0);
 });

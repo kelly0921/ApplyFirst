@@ -27,11 +27,11 @@ const cases = [
     expected: ['Old-cycle signal', 'watching', 'Monitor Only'],
   },
   {
-    name: 'nearest future priority deadline keeps a multi-deadline application open',
-    source: source('mlt-career-prep', 'https://mlt.smapply.org/prog/careerprep2029_application/'),
+    name: 'an explicit final deadline takes precedence over early priority rounds',
+    source: source('multi-round', 'https://example.invalid/multi'),
     text: 'The Career Prep Program application is OPEN. Priority deadlines: Financial Services August 1, 2026. Consulting September 1, 2026. SWE / Technology November 1, 2026. Final deadline January 15, 2027. College sophomores are eligible.',
     expected: ['Application opened', 'open', 'Alert Candidate'],
-    detectedSignal: 'November 1, 2026',
+    detectedSignal: 'January 15, 2027',
   },
   {
     name: 'stale open copy cannot override a passed deadline',
@@ -52,7 +52,7 @@ const cases = [
     expected: ['Application opened', 'open', 'Alert Candidate'],
   },
   {
-    name: 'recent open audit preserves MLT when the fetched page only exposes timing copy',
+    name: 'MLT timing copy cannot substitute for the current intake portal',
     source: source('mlt-career-prep', 'https://mlt.smapply.org/prog/careerprep2029_application/', {
       curated_status: 'open',
       curated_status_reviewed_at: '2026-10-04T14:40:33.036Z',
@@ -60,8 +60,7 @@ const cases = [
       curated_deadline: 'SWE/Technology priority: November 1, 2026; final deadline: January 15, 2027',
     }),
     text: 'Career Prep 2029. SWE and Technology priority deadline November 1, 2026. Final deadline January 15, 2027. College sophomores are eligible.',
-    expected: ['Application opened', 'open', 'Alert Candidate'],
-    detectedSignal: 'November 1, 2026',
+    expected: ['Application form needs verification', 'watching', 'Monitor Only'],
   },
   {
     name: 'recent open audit preserves KP when the fetched page is sparse',
@@ -298,3 +297,10 @@ function source(programId, url, overrides = {}) {
     ...overrides,
   };
 }
+
+const clock = new Date('2026-12-25T12:00Z');
+const multi = source('multiple-rounds','https://example.invalid/rounds');
+const rounds = 'Applications are open for eligible students. Priority deadline November 1, 2026.';
+assert.equal(classifySourceText(rounds, multi, clock).result,'Verify final deadline');
+assert.equal(classifySourceText(rounds+' Final deadline February 15, 2027.', multi, clock).detectedSignal,'February 15, 2027');
+assert.equal(classifySourceText(rounds+' Final deadline December 1, 2026.', multi, clock).result,'Deadline passed');

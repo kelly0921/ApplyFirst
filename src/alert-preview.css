@@ -1,0 +1,27 @@
+.ap-review { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; color:var(--ink); font-size:.91rem; line-height:1.5; }
+.ap-heading { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; border-top:1px solid var(--line); padding-top:12px; }
+.ap-heading strong { color:#086759; }
+.ap-heading button { color:#096475; font:inherit; border:0; background:none; cursor:pointer; padding:6px 0; }
+.ap-columns { display:grid; align-items:start; gap:22px; grid-template-columns:minmax(0,1.7fr) minmax(285px,1fr); }
+.ap-audience:only-child { grid-column:1/-1; }
+.ap-message, .ap-audience, .ap-confirm { min-width:0; display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+.ap-review h4, .ap-review p { margin:0; }
+.ap-review h4 { font-size:1.04rem; line-height:1.4; }
+.ap-review small { color:var(--muted); font-size:.81rem; }
+.ap-message iframe { display:block; width:100%; height:clamp(380px,58vh,610px); border:1px solid var(--line); border-radius:12px; background:white; }
+.ap-message select { display:block; font:inherit; padding:8px; margin-top:4px; width:100%; border:1px solid var(--line); border-radius:8px; }
+.ap-audience { border:1px solid var(--line); border-radius:12px; padding:18px; background:white; }
+.ap-audience details, .ap-confirm { border-top:1px solid var(--line); padding-top:12px; }
+.ap-audience summary { font-weight:700; cursor:pointer; padding:4px 0; }
+.ap-list { list-style:none; margin:0; padding:0; max-height:230px; overflow:auto; }
+.ap-list li { display:grid; padding:8px 0; font-size:.85rem; }
+.ap-confirm label { display:flex; gap:9px; align-items:start; cursor:pointer; }
+.ap-confirm input { flex:none; width:17px; height:17px; margin:3px 0 0; accent-color:var(--brand-accent); }
+.ap-confirm a { color:#07687a; text-decoration:underline; }
+.ap-confirm button { border:0; min-height:44px; padding:10px; border-radius:9px; color:white; background:#086e7e; font:inherit; font-weight:700; cursor:pointer; }
+.ap-confirm button:disabled { background:#e9eff3; color:#506477; cursor:not-allowed; }
+.ap-warning { padding:12px; font-size:.9rem; color:#814c0a; background:#fff6e5; border-radius:9px; }
+@media (max-width:900px) {
+  .ap-columns { grid-template-columns:minmax(0,1fr); gap:14px; }
+  .ap-audience { padding:12px; }
+}

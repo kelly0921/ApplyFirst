@@ -101,7 +101,7 @@ function SetupPaths({ paths }) {
   </section>;
 }
 
-export default function BetaOverview({ overview, updated, waiting, setupPaths }) {
+export default function BetaOverview({ overview, waiting, setupPaths }) {
   if (!overview || overview.invited == null) return <p>Overview unavailable. See detailed metrics below.</p>;
   const { invited, joined, activated, active, watching, applied, daily, withoutEmail } = overview;
   const stages = [
@@ -113,7 +113,6 @@ export default function BetaOverview({ overview, updated, waiting, setupPaths })
   return <div className="bo">
     <div className="bo-title">
       <div><span>Beta metrics</span><h2>Student overview</h2></div>
-      <small>Updated {updated}</small>
     </div>
     <p>Sent and active invitations across all cohorts · Each workspace counts once per metric</p>
     <div className="bo-kpis">

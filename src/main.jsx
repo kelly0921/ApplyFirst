@@ -1,3 +1,10 @@
+import { Activity, AdminTools } from './AdminOperations';
+import { parseProgramIds, eventTime } from './admin-operations';
+import { ResearchDecision, UrlDecision, ReviewDrawer, WorkflowFilters } from './ResearchReview';
+import { stages, pageChange, researchRecords } from './research';
+import SourceMonitor from './SourceMonitor';
+import AlertPreview from './AlertPreview';
+import { buildReviewInbox, filterInbox, reviewTypes, loadReviewPages, sourceDecisions } from './review-inbox';
 import { mountVerification } from './verification';
 import { WelcomeSetup, WelcomeComplete, WatchEmailPrompt } from './WelcomeSetup';
 import InvitationOutreach, { AlertReminderOutreach } from './InvitationOutreach';
@@ -11,6 +18,7 @@ import { exploreId, exploreKey, exploreCycle } from './explore.js';
 import { canOfferWatchEmail, programNotice, timingDescription } from './notification-status.js';
 import { matchProgramToFocus } from '../workers/proactive-delivery.js';
 import './styles.css';
+import './review-inbox.css';
 import programsScreenshot from '../docs/assets/screenshots/applyfirst-programs-desktop.png';
 import programStatusMixScreenshot from '../docs/assets/screenshots/applyfirst-program-status-mix-desktop.png';
 import { reportClientIssue } from './client-observability';
@@ -827,6 +835,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   // Server response only. This is a shortcut, never admin authorization.
   const [adminShortcut, setAdminShortcut] = useState(false);
   const canShowConsole = showInternalTools || adminShortcut;
+  const [adminSession, setAdminSession] = useState(0);
   const [maintainerToken, setMaintainerToken] = useState('');
   const [verificationEdits, setVerificationEdits] = useState(() => {
     try {
@@ -2405,6 +2414,8 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
         ) : null}
         {activeView === 'maintainer' && canShowConsole ? (
           <MaintainerReviewConsole
+            key={adminSession}
+            onLock={() => { setMaintainerToken(''); setAdminSession(value => value + 1); }}
             openMetrics={adminShortcut && !showInternalTools}
             watchEndpoint={activeWatchEndpoint}
             adminToken={maintainerToken}
@@ -3325,7 +3336,9 @@ function ReviewModeControl({ enabled, onToggle }) {
   );
 }
 
-function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange, openMetrics }) {
+const discoveryReviewLimit = 100;
+
+function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange, openMetrics, onLock }) {
   const [status, setStatus] = useState(null);
   const [readinessQueue, setReadinessQueue] = useState(null);
   const [reviewHistory, setReviewHistory] = useState(null);
@@ -3337,21 +3350,17 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
   });
   const [discoveryCandidates, setDiscoveryCandidates] = useState([]);
   const [alertCandidates, setAlertCandidates] = useState([]);
-  const [alertCandidateTotal, setAlertCandidateTotal] = useState(0);
   const [betaMetrics, setBetaMetrics] = useState(null);
   const [betaParticipants, setBetaParticipants] = useState(null);
   const [clientErrors, setClientErrors] = useState(null);
   const [betaParticipantsLoading, setBetaParticipantsLoading] = useState(false);
-  const [searchResult, setSearchResult] = useState(null);
-  const [sourceRunResult, setSourceRunResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [readinessActionByProgramId, setReadinessActionByProgramId] = useState({});
   const [newProgramActionById, setNewProgramActionById] = useState({});
   const [newProgramCreateLoading, setNewProgramCreateLoading] = useState(false);
   const [alertActionByCandidateId, setAlertActionByCandidateId] = useState({});
   const [alertResultByCandidateId, setAlertResultByCandidateId] = useState({});
-  const [showAllAlertCandidates, setShowAllAlertCandidates] = useState(false);
-  const [showMaintainerTools, setShowMaintainerTools] = useState(false);
+  const [metricsUpdatedAt, setMetricsUpdatedAt] = useState('');
   const [activeMaintainerSection, setActiveMaintainerSection] = useState('review');
   const [actionMessage, setActionMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -3368,14 +3377,10 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
   });
   const workerBaseUrl = getWorkerBaseUrl(watchEndpoint);
   const canLoad = Boolean(workerBaseUrl && adminToken.trim());
-  const pendingAlertTotal = alertCandidateTotal || alertCandidates.length;
-  const visibleAlertCandidates = showAllAlertCandidates ? alertCandidates : alertCandidates.slice(0, 6);
-  const hiddenAlertCandidateCount = Math.max(alertCandidates.length - visibleAlertCandidates.length, 0);
   const reviewEvents = reviewHistory ? buildReviewHistoryEvents(reviewHistory) : [];
-  const readinessAttentionTotal = readinessQueue?.needsAttention ?? 0;
-  const newProgramActionTotal = newProgramQueue.activeCount ?? 0;
-  const maintainerActionTotal =
-    newProgramActionTotal + readinessAttentionTotal + discoveryCandidates.length + pendingAlertTotal;
+  const reviewSources = sourceDecisions(readinessQueue);
+  const maintainerActionTotal = newProgramQueue.unavailable ? null :
+    reviewSources.length + alertCandidates.length + discoveryCandidates.length + newProgramQueue.activeCount;
 
   const updateSearchDraft = (field, value) => {
     setSearchDraft((currentDraft) => ({
@@ -3427,7 +3432,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
         callAdminEndpoint('/watch/status'),
         callAdminEndpoint('/watch/readiness'),
         callAdminEndpoint('/watch/history'),
-        callAdminEndpoint('/watch/program-candidates?status=all&limit=200').catch((error) => ({
+        loadReviewPages(callAdminEndpoint, '/watch/program-candidates?status=all&limit=200').catch((error) => ({
           unavailable: true,
           error: error.message,
           candidates: [],
@@ -3435,8 +3440,8 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
           activeCount: 0,
           events: [],
         })),
-        callAdminEndpoint('/watch/discovery/candidates?status=pending_review'),
-        callAdminEndpoint('/watch/candidates'),
+        loadReviewPages(callAdminEndpoint, `/watch/discovery/candidates?status=pending_review&limit=${discoveryReviewLimit}`),
+        loadReviewPages(callAdminEndpoint, '/watch/candidates'),
         callAdminEndpoint('/analytics/summary'),
         callAdminEndpoint('/analytics/participants?limit=50'),
         callAdminEndpoint('/analytics/client-errors?limit=20').catch((error) => ({
@@ -3447,6 +3452,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
         })),
       ]);
 
+      setAlertResultByCandidateId({});
       setStatus(statusPayload);
       if (!status && openMetrics) setActiveMaintainerSection('insights');
       setReadinessQueue(readinessPayload);
@@ -3454,14 +3460,11 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
       setNewProgramQueue(newProgramPayload);
       setDiscoveryCandidates(discoveryPayload.candidates ?? []);
       setAlertCandidates(alertPayload.candidates ?? []);
-      setAlertCandidateTotal(alertPayload.totalPending ?? alertPayload.candidates?.length ?? 0);
       setBetaMetrics(metricsPayload);
       setBetaParticipants(participantsPayload);
       setClientErrors(clientErrorPayload);
       setLastRefreshedAt(new Date().toISOString());
-      if (!quiet) {
-        setActionMessage('Review queue refreshed.');
-      }
+      setMetricsUpdatedAt(metricsPayload.generatedAt || new Date().toISOString());
     } catch (error) {
       setErrorMessage(error.message);
     } finally {
@@ -3492,7 +3495,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
         if (!disposed) {
           setBetaMetrics(payload);
           setBetaParticipants(page);
-          setLastRefreshedAt(payload.generatedAt || new Date().toISOString());
+          setMetricsUpdatedAt(payload.generatedAt || new Date().toISOString());
         }
       } catch (error) {
         if (!disposed) {
@@ -3560,7 +3563,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
     }
   };
 
-  const runSourceDryRun = async (programIdsOverride = null, actionProgramId = '') => {
+  const runSourceDryRun = async (programIdsOverride = null, actionProgramId = '', sourceId) => {
     const programIds = programIdsOverride ?? parseProgramIds(sourceRunDraft.programIds);
     const scopedProgramId = actionProgramId || '';
 
@@ -3585,14 +3588,18 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
         method: 'POST',
         body: {
           programIds,
+          sourceId,
           dryRun: true,
         },
       });
 
-      setSourceRunResult(payload);
-      setActionMessage(`Source dry run checked ${payload.checked ?? 0} program${payload.checked === 1 ? '' : 's'}.`);
+      const waiting = payload.deferred?.length || 0;
+      setActionMessage(`Source dry run checked ${payload.checked ?? 0} program${payload.checked === 1 ? '' : 's'}.` +
+        (waiting ? ' ' + waiting + ' deferred to respect site rate limits. Next eligible check ' + formatDateTime(payload.deferred[0].until) + '.' : ''));
+      return payload;
     } catch (error) {
       setErrorMessage(error.message);
+      return { previewError: error.message };
     } finally {
       if (scopedProgramId) {
         setReadinessActionByProgramId((currentActions) => {
@@ -3606,7 +3613,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
     }
   };
 
-  const runDiscoverySearch = async (dryRun, programIdsOverride = [], actionProgramId = '') => {
+  const runDiscoverySearch = async (dryRun, programIdsOverride = [], actionProgramId = '', sourceId) => {
     const targetedProgramIds = programIdsOverride.length ? programIdsOverride.filter(Boolean) : parseProgramIds(searchDraft.programIds);
     const targetLabel =
       targetedProgramIds.length === 1 ? targetedProgramIds[0] : `${targetedProgramIds.length} targeted programs`;
@@ -3632,10 +3639,19 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
           force: targetedProgramIds.length ? true : Boolean(searchDraft.force),
           dryRun,
           programIds: targetedProgramIds,
+          sourceId,
         },
       });
 
-      setSearchResult(payload);
+      if (payload.quota) setReviewHistory(current => ({ ...current, discoveryQuota: payload.quota }));
+      if (payload.ok === false || payload.status === 'completed_with_errors') {
+        const reason = quotaReasons[payload.quota?.reason] || (payload.status === 'not_configured'
+          ? 'Discovery is not configured.' : 'Search could not finish. Refresh Activity before retrying.');
+        const message = reason + (dryRun ? '' : ' Saved ' + (payload.savedCandidates || 0) + ' and updated ' + (payload.updatedCandidates || 0) + ' candidates.');
+        if (!dryRun && payload.searchedQueries) await loadQueues({ quiet: true });
+        setErrorMessage(message);
+        return { previewError: message };
+      }
       setActionMessage(
         dryRun && targetedProgramIds.length
           ? `Discovery dry run completed for ${targetLabel}.`
@@ -3649,8 +3665,10 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
       if (!dryRun) {
         await loadQueues({ quiet: true, showLoading: !scopedProgramId });
       }
+      return payload;
     } catch (error) {
       setErrorMessage(error.message);
+      return { previewError: error.message };
     } finally {
       if (scopedProgramId) {
         setReadinessActionByProgramId((currentActions) => {
@@ -3664,7 +3682,8 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
     }
   };
 
-  const reviewDiscoveryCandidate = async (candidate, statusValue) => {
+  const reviewDiscoveryCandidate = async (candidate, statusValue, note) => {
+    if (statusValue === 'rejected' && !window.confirm('Reject this URL? The monitored page will stay unchanged.')) return false;
     if (
       statusValue === 'accepted' &&
       !window.confirm(
@@ -3685,18 +3704,21 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
         method: 'POST',
         body: {
           status: statusValue,
+          expectedVersion: candidate.updated_at,
+          expectedSource: candidate.currentOfficialUrl,
           applyToOfficialSource: statusValue === 'accepted',
           reviewedBy: 'applyfirst-maintainer-console',
-          reviewNote:
-            statusValue === 'accepted'
+          reviewNote: note?.trim() || (statusValue === 'accepted'
               ? 'Accepted in maintainer console; source queued for verification.'
-              : 'Rejected in maintainer console.',
+              : 'Rejected in maintainer console.'),
         },
       });
       setActionMessage(`${candidate.programName || candidate.program_id} marked ${formatDisplayLabel(statusValue)}.`);
       await loadQueues({ quiet: true });
+      return true;
     } catch (error) {
       setErrorMessage(error.message);
+      return false;
     } finally {
       setLoading(false);
     }
@@ -3766,11 +3788,8 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
     }
   };
 
-  const sendAlertCandidate = async (candidate, dryRun) => {
-    if (!dryRun && !window.confirm(`Send this alert to opted-in students watching ${candidate.programName}?`)) {
-      return;
-    }
-
+  const sendAlertCandidate = async (candidate, dryRun, confirmation) => {
+    if (!dryRun && !confirmation) return;
     const actionLabel = dryRun ? 'dryRun' : 'send';
     setAlertActionByCandidateId((currentActions) => ({
       ...currentActions,
@@ -3787,51 +3806,20 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
     try {
       const payload = await callAdminEndpoint(`/watch/candidates/${candidate.id}/send`, {
         method: 'POST',
-        body: { dryRun },
+        body: { dryRun, confirmation },
       });
-      const sentCount = (payload.deliveries ?? []).filter((delivery) =>
-        ['sent', 'queued', 'already_sent', 'ready'].includes(delivery.status),
-      ).length;
-      const failedCount = (payload.deliveries ?? []).filter((delivery) => delivery.status === 'failed').length;
-      setAlertResultByCandidateId((currentResults) => ({
-        ...currentResults,
-        [candidate.id]: {
-          tone: failedCount ? 'warning' : 'success',
-          title: dryRun
-            ? `${payload.recipients ?? sentCount} recipient${(payload.recipients ?? sentCount) === 1 ? '' : 's'} matched this alert.`
-            : `${sentCount} delivery ${sentCount === 1 ? 'was' : 'attempts were'} recorded.`,
-          detail: dryRun
-            ? 'Preview only. No email was sent.'
-            : failedCount
-              ? `${failedCount} delivery ${failedCount === 1 ? 'needs' : 'need'} review.`
-              : 'Email delivery was sent or already recorded.',
-          deliveries: payload.deliveries ?? [],
-          recipients: payload.recipients ?? 0,
-          dryRun,
-          generatedAt: new Date().toISOString(),
-        },
-      }));
-      setActionMessage(
-        dryRun
-          ? `Dry run ready for ${sentCount} recipient${sentCount === 1 ? '' : 's'}.`
-          : `Alert send attempted for ${sentCount} recipient${sentCount === 1 ? '' : 's'}.`,
-      );
-      if (!dryRun) {
-        await loadQueues({ quiet: true, showLoading: false });
+      if (dryRun || payload.blockedReason) {
+        setAlertResultByCandidateId(current => ({ ...current, [candidate.id]: payload }));
+        return;
       }
+      const deliveries = payload.deliveries ?? [];
+      const sent = deliveries.filter(item => ['sent', 'queued'].includes(item.status)).length;
+      const failed = deliveries.filter(item => ['failed', 'not_configured'].includes(item.status)).length;
+      setActionMessage(`${candidate.programName}: ${sent} sent or queued, ${failed} failed, ${deliveries.length - sent - failed} skipped.`);
+      await loadQueues({ quiet: true, showLoading: false });
     } catch (error) {
       setErrorMessage(error.message);
-      setAlertResultByCandidateId((currentResults) => ({
-        ...currentResults,
-        [candidate.id]: {
-          tone: 'error',
-          title: 'Alert action failed.',
-          detail: error.message,
-          deliveries: [],
-          dryRun,
-          generatedAt: new Date().toISOString(),
-        },
-      }));
+      setAlertResultByCandidateId(current => ({ ...current, [candidate.id]: { blockedReason: error.message } }));
     } finally {
       setAlertActionByCandidateId((currentActions) => {
         const nextActions = { ...currentActions };
@@ -3841,7 +3829,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
     }
   };
 
-  const reviewAlertCandidate = async (candidate, decision) => {
+  const reviewAlertCandidate = async (candidate, decision, confirmation) => {
     if (decision === 'dismiss' && !window.confirm(`Dismiss this alert candidate for ${candidate.programName}?`)) {
       return;
     }
@@ -3858,12 +3846,13 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
         method: 'POST',
         body: {
           decision,
+          confirmation,
           reviewedBy: 'applyfirst-maintainer-console',
         },
       });
       setActionMessage(
         payload.status === 'approved_no_recipients'
-          ? `${candidate.programName} approved; no students were waiting for this alert.`
+          ? `${candidate.programName} approved without sending. No deliveries were ready.`
           : `${candidate.programName} alert candidate dismissed.`,
       );
       await loadQueues({ quiet: true, showLoading: false });
@@ -3876,6 +3865,20 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
         return nextActions;
       });
     }
+  };
+
+  const quota = reviewHistory?.discoveryQuota;
+  const discoveryPaused = Boolean(quota?.reason);
+  const sourceActions = {
+    discoveryPaused,
+    onCheckSource: (programId, sourceId) => runSourceDryRun([programId], programId, sourceId),
+    onFindUrl: (programId, sourceId) => {
+      updateSearchDraft('programIds', programId);
+      return runDiscoverySearch(true, [programId], programId, sourceId);
+    },
+    loading,
+    canLoad,
+    readinessActions: readinessActionByProgramId,
   };
 
   const dismissAlertCandidateResult = (candidateId) => {
@@ -3902,306 +3905,134 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
 
   return (
     <section className="maintainer-review-view" aria-label="ApplyFirst maintainer review">
-      <section className="maintainer-hero">
-        <div>
-          <span>{openMetrics ? 'Admin' : 'Maintainer Review'}</span>
-          <h1 className="page-hero-title">{openMetrics ? 'Admin dashboard' : 'Review Sources And Alerts.'}</h1>
-          <p>{openMetrics ? 'Track student activity, email activation and outreach in Beta Metrics.'
-            : 'Resolve source issues, URL changes, and alerts before students see them.'}</p>
-        </div>
-        <form
-          className="maintainer-access-card"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (canLoad && !loading) {
-              loadQueues();
-            }
-          }}
-        >
-          <label>
-            <span>Admin Token</span>
-            <input
-              type="password"
-              value={adminToken}
-              onChange={(event) => onAdminTokenChange(event.target.value)}
-              placeholder="Paste token for this session"
-              autoComplete="off"
-            />
-          </label>
-          <div className="maintainer-connection-state">
-            <strong>{workerBaseUrl ? 'Watch Worker Connected' : 'Worker Not Configured'}</strong>
-            <span>{lastRefreshedAt ? `Updated ${formatDateTime(lastRefreshedAt)}` : 'Enter token and press Enter'}</span>
-          </div>
-          <button type="submit" disabled={!canLoad || loading}>
-            {loading ? 'Loading...' : status ? 'Refresh Queue' : openMetrics ? 'Open Beta Metrics' : 'Load Queue'}
-          </button>
-        </form>
-      </section>
-
-      {errorMessage ? <p className="maintainer-message error">{errorMessage}</p> : null}
-      {actionMessage ? <p className="maintainer-message">{actionMessage}</p> : null}
-
       {!status ? (
-        openMetrics ? null : <MaintainerEmptyState />
-      ) : (
-        <>
-          <MaintainerReviewSummary
-            status={status}
-            newProgramCount={newProgramActionTotal}
-            readinessCount={readinessAttentionTotal}
-            discoveryCount={discoveryCandidates.length}
-            alertCount={pendingAlertTotal}
-            lastRefreshedAt={lastRefreshedAt}
-          />
-
-          <nav className="maintainer-section-tabs" aria-label="Maintainer workspaces">
-            <button
-              className={activeMaintainerSection === 'review' ? 'active' : ''}
-              type="button"
-              onClick={() => setActiveMaintainerSection('review')}
-              aria-pressed={activeMaintainerSection === 'review'}
-            >
-              <span>Review</span>
-              <strong>{maintainerActionTotal}</strong>
-            </button>
-            <button
-              className={activeMaintainerSection === 'insights' ? 'active' : ''}
-              type="button"
-              onClick={() => setActiveMaintainerSection('insights')}
-              aria-pressed={activeMaintainerSection === 'insights'}
-            >
-              <span>Beta Metrics</span>
-            </button>
-            <button
-              className={activeMaintainerSection === 'activity' ? 'active' : ''}
-              type="button"
-              onClick={() => setActiveMaintainerSection('activity')}
-              aria-pressed={activeMaintainerSection === 'activity'}
-            >
-              <span>Activity</span>
-              <strong>{reviewEvents.length + (clientErrors?.recent?.length ?? 0)}</strong>
-            </button>
-          </nav>
-
-          {activeMaintainerSection === 'review' ? (
-            <section className="maintainer-section-stack" aria-label="Review queues">
-              <NewProgramCandidateQueue
-                queue={newProgramQueue}
-                actionById={newProgramActionById}
-                createLoading={newProgramCreateLoading}
-                onCreate={createNewProgramCandidate}
-                onTransition={reviewNewProgramCandidate}
+        <section className="maintainer-hero">
+          <div>
+            <span>ApplyFirst Admin</span>
+            <h1 className="page-hero-title">Unlock dashboard</h1>
+            <p>Enter your Worker admin token to view student metrics, review alerts and manage monitoring.</p>
+          </div>
+          <form
+            className="maintainer-access-card"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (canLoad && !loading) {
+                loadQueues();
+              }
+            }}
+          >
+            <label>
+              <span>Admin Token</span>
+              <input
+                type="password"
+                value={adminToken}
+                onChange={(event) => onAdminTokenChange(event.target.value)}
+                placeholder="Paste token for this session"
+                autoComplete="off"
               />
-
-              {readinessQueue ? (
-                <MonitoringReadinessQueue
-                  queue={readinessQueue}
-                  onCheckSource={(programId) => runSourceDryRun([programId], programId)}
-                  onFindUrl={(programId) => {
-                    updateSearchDraft('programIds', programId);
-                    runDiscoverySearch(true, [programId], programId);
-                  }}
-                  readinessActions={readinessActionByProgramId}
-                  loading={loading}
-                  canLoad={canLoad}
-                />
-              ) : null}
-
-              {discoveryCandidates.length ? (
-                <DiscoveryCandidateReviewPanel
-                  candidates={discoveryCandidates}
-                  loading={loading}
-                  onReviewCandidate={reviewDiscoveryCandidate}
-                />
-              ) : null}
-
-              {pendingAlertTotal ? (
-                <section className="maintainer-panel">
-                  <div className="maintainer-panel-heading">
-                    <div>
-                      <span>Alert Review</span>
-                      <h2>{pendingAlertTotal} Alert{pendingAlertTotal === 1 ? ' Needs' : 's Need'} Review</h2>
-                    </div>
-                    <p>Verify the source, preview recipients, then send.</p>
-                  </div>
-                  {pendingAlertTotal > alertCandidates.length ? (
-                    <p className="maintainer-queue-note">
-                      Showing the newest {alertCandidates.length} loaded alerts. Use the Worker API for deeper paging when the queue grows.
-                    </p>
-                  ) : null}
-                  <div className="maintainer-card-list maintainer-alert-list">
-                    {visibleAlertCandidates.map((candidate) => {
-                      const activeAction = alertActionByCandidateId[candidate.id];
-                      const actionResult = alertResultByCandidateId[candidate.id];
-                      const isDryRunning = activeAction === 'dryRun';
-                      const isSending = activeAction === 'send';
-                      const isApproving = activeAction === 'approve';
-                      const isDismissing = activeAction === 'dismiss';
-
-                      return (
-                        <article className={`maintainer-candidate-card ${activeAction ? 'is-busy' : ''}`} key={candidate.id}>
-                          <div className="maintainer-card-header">
-                            <div>
-                              <span>{formatDisplayLabel(candidate.candidateType)}</span>
-                              <h3>{candidate.programName || candidate.program_id}</h3>
-                            </div>
-                            {candidate.url ? (
-                              <a href={candidate.url} target="_blank" rel="noreferrer">Official Source</a>
-                            ) : null}
-                          </div>
-                          <p className="maintainer-card-note">{candidate.summary || candidate.title}</p>
-                          <div className="maintainer-actions">
-                            <button className="maintainer-primary-action" type="button" onClick={() => sendAlertCandidate(candidate, true)} disabled={loading || Boolean(activeAction)}>
-                              {isDryRunning ? 'Checking...' : 'Preview Recipients'}
-                            </button>
-                            <button className="maintainer-danger-action" type="button" onClick={() => sendAlertCandidate(candidate, false)} disabled={loading || Boolean(activeAction)}>
-                              {isSending ? 'Sending...' : 'Send This Alert'}
-                            </button>
-                            {actionResult?.dryRun && actionResult.recipients === 0 ? (
-                              <button type="button" onClick={() => reviewAlertCandidate(candidate, 'approve')} disabled={loading || Boolean(activeAction)}>
-                                {isApproving ? 'Approving...' : 'Approve, No Recipients'}
-                              </button>
-                            ) : null}
-                            <button className="maintainer-danger-action" type="button" onClick={() => reviewAlertCandidate(candidate, 'dismiss')} disabled={loading || Boolean(activeAction)}>
-                              {isDismissing ? 'Dismissing...' : 'Dismiss Candidate'}
-                            </button>
-                          </div>
-                          {actionResult ? (
-                            <AlertCandidateActionResult
-                              result={actionResult}
-                              onDismiss={() => dismissAlertCandidateResult(candidate.id)}
-                            />
-                          ) : null}
-                        </article>
-                      );
-                    })}
-                  </div>
-                  {hiddenAlertCandidateCount ? (
-                    <button className="maintainer-show-more" type="button" onClick={() => setShowAllAlertCandidates(true)}>
-                      Show {hiddenAlertCandidateCount} More Pending Alert{hiddenAlertCandidateCount === 1 ? '' : 's'}
-                    </button>
-                  ) : showAllAlertCandidates && alertCandidates.length > 6 ? (
-                    <button className="maintainer-show-more" type="button" onClick={() => setShowAllAlertCandidates(false)}>
-                      Show Fewer Pending Alerts
-                    </button>
-                  ) : null}
-                </section>
-              ) : null}
-
-              <section className="maintainer-panel maintainer-tools-panel">
-                <div className="maintainer-tools-heading">
-                  <div>
-                    <span>Manual Tools</span>
-                    <h2>Check A Specific Program</h2>
-                    <p>Run a source check or search for a current URL.</p>
-                  </div>
-                  <button type="button" onClick={() => setShowMaintainerTools((isVisible) => !isVisible)}>
-                    {showMaintainerTools ? 'Hide Tools' : 'Open Tools'}
-                  </button>
-                </div>
-                {showMaintainerTools ? (
-                  <section className="maintainer-ops-grid">
-                <section className="maintainer-utility-panel">
-                  <div className="maintainer-panel-heading">
-                    <div>
-                      <span>Source Checks</span>
-                      <h2>Test Saved Pages</h2>
-                    </div>
-                    <p>Dry run one or more program IDs before trusting a watched page.</p>
-                  </div>
-                  <div className="source-run-form">
-                    <label>
-                      <span>Program IDs</span>
-                      <textarea
-                        value={sourceRunDraft.programIds}
-                        onChange={(event) => updateSourceRunDraft('programIds', event.target.value)}
-                        placeholder="swe-scholarships, virtu-womens-winternship-watch"
-                      />
-                    </label>
-                    <button type="button" onClick={() => runSourceDryRun()} disabled={!canLoad || loading}>
-                      Run Dry Check
-                    </button>
-                  </div>
-                  {sourceRunResult ? <SourceRunSummary result={sourceRunResult} /> : null}
-                </section>
-
-                <section className="maintainer-utility-panel">
-                  <div className="maintainer-panel-heading">
-                    <div>
-                      <span>Source URLs</span>
-                      <h2>Find Updated Pages</h2>
-                    </div>
-                    <p>Search official pages for specific programs and save candidates for review.</p>
-                  </div>
-                  <div className="maintainer-search-form">
-                    <label>
-                      <span>Programs</span>
-                      <input
-                        type="number"
-                        min="1"
-                        max="20"
-                        value={searchDraft.limit}
-                        onChange={(event) => updateSearchDraft('limit', event.target.value)}
-                      />
-                    </label>
-                    <label className="maintainer-wide-field">
-                      <span>Target Program IDs</span>
-                      <input
-                        type="text"
-                        value={searchDraft.programIds}
-                        onChange={(event) => updateSearchDraft('programIds', event.target.value)}
-                        placeholder="Optional: virtu-womens-winternship-watch"
-                      />
-                    </label>
-                    <label>
-                      <span>Queries</span>
-                      <input
-                        type="number"
-                        min="1"
-                        max="8"
-                        value={searchDraft.maxQueriesPerProgram}
-                        onChange={(event) => updateSearchDraft('maxQueriesPerProgram', event.target.value)}
-                      />
-                    </label>
-                    <label>
-                      <span>Results</span>
-                      <input
-                        type="number"
-                        min="1"
-                        max="10"
-                        value={searchDraft.maxResultsPerQuery}
-                        onChange={(event) => updateSearchDraft('maxResultsPerQuery', event.target.value)}
-                      />
-                    </label>
-                    <label className="maintainer-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={searchDraft.force}
-                        onChange={(event) => updateSearchDraft('force', event.target.checked)}
-                      />
-                      <span>Force search</span>
-                    </label>
-                  </div>
-                  <div className="maintainer-actions">
-                    <button type="button" onClick={() => runDiscoverySearch(true)} disabled={!canLoad || loading}>
-                      Dry Run Search
-                    </button>
-                    <button type="button" onClick={() => runDiscoverySearch(false)} disabled={!canLoad || loading}>
-                      Save Candidates
-                    </button>
-                  </div>
-                  {searchResult ? <DiscoverySearchSummary result={searchResult} /> : null}
-                </section>
-                  </section>
-                ) : null}
-              </section>
-            </section>
-          ) : null}
+            </label>
+            {!workerBaseUrl && <p role="alert">Watch Worker is not configured.</p>}
+            <button type="submit" disabled={!canLoad || loading}>
+              {loading ? 'Loading...' : openMetrics ? 'Open Beta Metrics' : 'Load Queue'}
+            </button>
+          </form>
+        </section>
+      ) : (
+        <header className="admin-bar">
+          <div className="admin-top">
+            <div className="admin-title">
+              <h1>Admin dashboard</h1>
+              <span role="status">{loading ? 'Refreshing…' : 'Updated ' + formatDateTime(activeMaintainerSection === 'insights' ? metricsUpdatedAt : lastRefreshedAt)}</span>
+            </div>
+            <div className="admin-controls">
+              <button type="button" disabled={loading || !canLoad} onClick={() => loadQueues()}>
+                <AdminIcon name="refresh" /> Refresh
+              </button>
+              <button type="button" onClick={onLock} title="Clear the admin token and keep your workspace open">
+                <AdminIcon name="lock" /> Lock admin
+              </button>
+            </div>
+          </div>
+          {status?.deliveryConfig?.opportunityEmailPaused && (
+            <p className="wf-warning" role="status">Opportunity emails are paused. Monitoring and previews remain available.</p>
+          )}
+          <nav className="maintainer-section-tabs" aria-label="Maintainer workspaces">
+            {[
+              ['insights', 'Beta Metrics', 'Metrics'],
+              ['review', 'Review', 'Review', maintainerActionTotal],
+              ['monitoring', 'Monitoring', 'Sources'],
+              ['activity', 'Activity', 'Activity'],
+              ['tools', 'Tools', 'Tools'],
+            ].map(([id, label, short, count]) => (
+              <button key={id} type="button" className={activeMaintainerSection === id ? 'active' : ''}
+                aria-pressed={activeMaintainerSection === id}
+                aria-label={count ? label + ', ' + count + ' pending' : label}
+                onClick={() => { setActiveMaintainerSection(id); setActionMessage(''); }}>
+                <AdminIcon name={id} />
+                <span className="admin-long">{label}</span>
+                <span className="admin-short">{short}</span>
+                {count > 0 && <strong>{count}</strong>}
+              </button>
+            ))}
+          </nav>
+        </header>
+      )}
+      {errorMessage && <p role="alert" className="maintainer-message error">{errorMessage}</p>}
+      {actionMessage && <p role="status" className="maintainer-message">{actionMessage}</p>}
+      {status && quota && (discoveryPaused || ['activity', 'tools'].includes(activeMaintainerSection)) && (
+        <div className="maintainer-message" role="status">
+          <strong>{discoveryPaused ? 'Discovery paused' : 'Search usage'} · {quota.provider}</strong>
+          {discoveryPaused && <div>{quotaReasons[quota.reason]} {quota.retryAt && 'Next eligible search from ' + formatDateTime(quota.retryAt) + '. Refresh to check availability.'}</div>}
+          {quota.daily && <div>{quota.today} of {quota.daily} requests today · {quota.month} of {quota.monthly} this month (UTC).
+            {quota.lastSuccess && ' Last successful request ' + formatDateTime(quota.lastSuccess) + '.'}</div>}
+        </div>
+      )}
+      {status && (
+        <>
+          {activeMaintainerSection === 'monitoring' && readinessQueue && (
+            <SourceMonitor queue={readinessQueue} status={status} formatTime={formatDateTime}
+              renderDetails={item => (
+                <ReadinessItemCard item={item} {...sourceActions} activeAction={readinessActionByProgramId[item.programId]} />
+              )} />
+          )}
+          {activeMaintainerSection === 'tools' && (
+            <AdminTools queue={readinessQueue} disabled={!canLoad || loading} discoveryPaused={discoveryPaused}
+              clearMessages={() => { setActionMessage(''); setErrorMessage(''); }}
+              source={sourceRunDraft} search={searchDraft} changeSource={updateSourceRunDraft} changeSearch={updateSearchDraft}
+              check={runSourceDryRun} discover={runDiscoverySearch} SourceResult={SourceRunSummary} SearchResult={DiscoverySearchSummary} />
+          )}
+          {activeMaintainerSection === 'review' && (
+            <ReviewInbox
+              queue={newProgramQueue}
+              onUrlDecision={reviewDiscoveryCandidate}
+              busy={loading}
+              error={errorMessage}
+              clearError={() => setErrorMessage('')}
+              actionById={newProgramActionById}
+              createLoading={newProgramCreateLoading}
+              onCreate={createNewProgramCandidate}
+              onTransition={reviewNewProgramCandidate}
+              alerts={alertCandidates}
+              sources={reviewSources}
+              urls={discoveryCandidates}
+              total={maintainerActionTotal}
+              renderDecision={({ type, item }) => {
+                if (type === 'source') return (
+                  <ReadinessItemCard item={item} {...sourceActions} activeAction={readinessActionByProgramId[item.programId]} />
+                );
+                return (
+                  <AlertDecision candidate={item} loading={loading}
+                    activeAction={alertActionByCandidateId[item.id]} actionResult={alertResultByCandidateId[item.id]}
+                    sendAlertCandidate={sendAlertCandidate} reviewAlertCandidate={reviewAlertCandidate}
+                    dismissAlertCandidateResult={dismissAlertCandidateResult} />
+                );
+              }}
+            />
+          )}
 
           {activeMaintainerSection === 'insights' && betaMetrics ? (
             <BetaMetricsPanel
               metrics={betaMetrics}
-              refreshedAt={lastRefreshedAt}
               participants={betaParticipants}
               participantsLoading={betaParticipantsLoading}
               onParticipantPageChange={loadParticipantPage}
@@ -4212,10 +4043,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
           ) : null}
 
           {activeMaintainerSection === 'activity' ? (
-            <section className="maintainer-section-stack" aria-label="Maintainer activity and reliability">
-              {clientErrors ? <ClientErrorLogPanel payload={clientErrors} /> : null}
-              {reviewHistory ? <ReviewHistoryPanel history={reviewHistory} events={reviewEvents} /> : null}
-            </section>
+            <Activity loadHistory={callAdminEndpoint} events={reviewEvents} errors={clientErrors} formatTime={formatDateTime} operation={formatClientOperation} />
           ) : null}
         </>
       )}
@@ -4225,7 +4053,6 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
 
 function BetaMetricsPanel({
   metrics,
-  refreshedAt,
   participants,
   participantsLoading,
   onParticipantPageChange,
@@ -4329,7 +4156,7 @@ function BetaMetricsPanel({
 
   return (
     <section className="maintainer-panel beta-metrics-panel" aria-label="Beta product metrics">
-      <BetaOverview overview={metrics.overview} setupPaths={metrics.setupPaths} updated={formatDateTime(refreshedAt || metrics.generatedAt)}
+      <BetaOverview overview={metrics.overview} setupPaths={metrics.setupPaths}
         waiting={waitlistPipeline.available ? waitlistPipeline.stillWaiting : null} />
       <BetaEngagement engagement={metrics.engagement} studentValue={studentValue} />
       <MetricExplorer>
@@ -5136,100 +4963,41 @@ function formatPercent(value, total) {
   return `${Math.round((value / total) * 100)}%`;
 }
 
-function MaintainerReviewSummary({
-  status,
-  newProgramCount,
-  readinessCount,
-  discoveryCount,
-  alertCount,
-  lastRefreshedAt,
+function ReviewInbox({
+  queue, actionById, createLoading, onCreate, onTransition,
+  alerts, sources, urls, total, renderDecision, onUrlDecision, busy, error, clearError,
 }) {
-  const actionTotal = newProgramCount + readinessCount + discoveryCount + alertCount;
-  const primaryStatus = actionTotal
-    ? `${actionTotal} Item${actionTotal === 1 ? '' : 's'} Need Review`
-    : 'Nothing Needs Review';
-  const primaryDetail = actionTotal
-    ? 'Resolve these before sending student alerts.'
-    : 'Source monitoring continues in the background.';
-  const primaryTasks = [
-    {
-      label: 'New Programs',
-      value: newProgramCount,
-      action: newProgramCount ? 'Qualify Research' : 'Clear',
-      detail: newProgramCount ? 'Verify, add, then connect monitoring.' : 'No research leads waiting.',
-      tone: newProgramCount ? 'attention' : 'calm',
-    },
-    {
-      label: 'Source Checks',
-      value: readinessCount,
-      action: readinessCount ? 'Review Sources' : 'Clear',
-      detail: readinessCount ? 'Check failed or uncertain sources.' : 'No source issues.',
-      tone: readinessCount ? 'attention' : 'calm',
-    },
-    {
-      label: 'New URLs',
-      value: discoveryCount,
-      action: discoveryCount ? 'Compare URLs' : 'Clear',
-      detail: discoveryCount ? 'Accept or reject discovered pages.' : 'No URLs to review.',
-      tone: discoveryCount ? 'attention' : 'calm',
-    },
-    {
-      label: 'Alerts',
-      value: alertCount,
-      action: alertCount ? 'Preview And Send' : 'Clear',
-      detail: alertCount ? 'Check recipients before sending.' : 'No alerts to review.',
-      tone: alertCount ? 'attention' : 'calm',
-    },
-  ];
-
-  return (
-    <section className="maintainer-summary-panel" aria-label="Maintainer review summary">
-      <div className="maintainer-summary-heading">
-        <div>
-          <span>Review Summary</span>
-          <h2>{primaryStatus}</h2>
-          <p>{primaryDetail}</p>
-        </div>
-        <time dateTime={lastRefreshedAt || undefined}>
-          {lastRefreshedAt ? `Updated ${formatDateTime(lastRefreshedAt)}` : 'Live state pending'}
-        </time>
-      </div>
-      <div className="maintainer-primary-tasks">
-        {primaryTasks.map((task) => (
-          <article className={`maintainer-task-card ${task.tone}`} key={task.label}>
-            <strong>{task.value}</strong>
-            <div>
-              <span>{task.label}</span>
-              <h3>{task.action}</h3>
-              <p>{task.detail}</p>
-            </div>
-          </article>
-        ))}
-      </div>
-      <div className="maintainer-system-row" aria-label="Worker status">
-        <MaintainerMetric label="Active Watches" value={status?.activeWatchRequests ?? status?.watchRequests ?? '-'} />
-        <MaintainerMetric label="Monitored Sources" value={status?.officialSources ?? '-'} />
-        <MaintainerMetric label="Checks Due" value={status?.dueSources ?? '-'} />
-        <MaintainerMetric label="Alert Deliveries" value={status?.alertDeliveries ?? '-'} />
-      </div>
-    </section>
-  );
-}
-
-function NewProgramCandidateQueue({ queue, actionById, createLoading, onCreate, onTransition }) {
+  const [filter, setFilter] = useState('all');
+  const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(12);
+  const [expanded, setExpanded] = useState(null);
   const [showForm, setShowForm] = useState(false);
+  const [subset, setSubset] = useState('');
+  const [urlNotes, setUrlNotes] = useState({});
   const [candidateDraft, setCandidateDraft] = useState(defaultNewProgramCandidate);
   const [reviewDrafts, setReviewDrafts] = useState({});
   const candidates = queue?.candidates ?? [];
-  const counts = queue?.counts ?? {};
-  const activeCandidates = candidates.filter((candidate) => ['candidate', 'verified', 'added'].includes(candidate.status));
-  const completedCandidates = candidates.filter((candidate) => ['monitored', 'rejected'].includes(candidate.status));
-  const stages = [
-    { id: 'candidate', label: 'Candidate' },
-    { id: 'verified', label: 'Verified' },
-    { id: 'added', label: 'Added' },
-    { id: 'monitored', label: 'Monitored' },
-  ];
+  const rows = buildReviewInbox({ alerts, sources, urls, research: candidates });
+  const isResearch = filter === 'research';
+  const isUrl = filter === 'url';
+  const list = isResearch ? researchRecords(candidates, subset)
+    : isUrl && subset ? rows.filter(row => row.type === 'url' && pageChange(row.item) === subset) : rows;
+  const visible = filterInbox(list, filter, query);
+  const selected = visible.find(row => row.key === expanded);
+  const panel = selected && ['research', 'url'].includes(selected.type) ? selected : null;
+  const closePanel = () => { setExpanded(null); setShowForm(false); clearError(); };
+  const selectSubset = key => {
+    setSubset(current => current === key ? '' : key);
+    setLimit(12);
+    setExpanded(null);
+  };
+  const incomplete = total == null || total !== rows.length;
+  const selectFilter = value => {
+    setFilter(value);
+    setSubset('');
+    setLimit(12);
+    setExpanded(null);
+  };
 
   const updateCandidateDraft = (field, value) => {
     setCandidateDraft((current) => ({ ...current, [field]: value }));
@@ -5266,6 +5034,8 @@ function NewProgramCandidateQueue({ queue, actionById, createLoading, onCreate, 
     if (created) {
       setCandidateDraft(defaultNewProgramCandidate);
       setShowForm(false);
+      setQuery('');
+      selectFilter('research');
     }
   };
 
@@ -5274,6 +5044,7 @@ function NewProgramCandidateQueue({ queue, actionById, createLoading, onCreate, 
     const changed = await onTransition(candidate, statusValue, reviewDraft);
 
     if (changed) {
+      setExpanded(null);
       setReviewDrafts((current) => {
         const next = { ...current };
         delete next[candidate.id];
@@ -5282,50 +5053,29 @@ function NewProgramCandidateQueue({ queue, actionById, createLoading, onCreate, 
     }
   };
 
-  if (queue?.unavailable) {
-    return (
-      <section className="maintainer-panel new-program-panel">
-        <div className="maintainer-panel-heading">
-          <div>
-            <span>New Program Research</span>
-            <h2>Candidate Queue Not Deployed Yet</h2>
-          </div>
-          <p>Apply migration 016 and deploy the Watch Worker to enable this queue.</p>
-        </div>
-      </section>
-    );
-  }
-
   return (
-    <section className="maintainer-panel new-program-panel" aria-label="New program candidate queue">
-      <div className="new-program-heading">
-        <div className="maintainer-panel-heading">
-          <div>
-            <span>New Program Research</span>
-            <h2>{activeCandidates.length ? `${activeCandidates.length} Lead${activeCandidates.length === 1 ? '' : 's'} Need Action` : 'Research Queue Is Clear'}</h2>
-          </div>
-          <p>Verify the program, add it to the library, then connect its official source.</p>
+    <section className="maintainer-panel new-program-panel review-inbox" aria-label="Review inbox">
+      <div className="inbox-header">
+        <div>
+          <h2>Review inbox</h2>
+          <p>{isResearch ? 'Select a stage to see its records. The inbox count includes active leads only.'
+            : isUrl ? 'Compare proposed pages with the sources currently monitored.'
+            : 'Deadline alerts and openings appear first.'}</p>
         </div>
-        <button className="new-program-add-button" type="button" onClick={() => setShowForm((current) => !current)}>
-          {showForm ? 'Close Form' : 'Add Research Candidate'}
-        </button>
+        {!queue?.unavailable && (
+          <button className="new-program-add-button" type="button" aria-expanded={showForm}
+            onClick={() => { clearError(); setExpanded(null); setShowForm(true); }}>
+            {showForm ? 'Close form' : '+ Add research'}
+          </button>
+        )}
       </div>
-
-      <div className="new-program-stage-strip" aria-label="New program workflow stages">
-        {stages.map((stage, index) => (
-          <div className={counts[stage.id] ? 'active' : ''} key={stage.id}>
-            <small>0{index + 1}</small>
-            <strong>{counts[stage.id] ?? 0}</strong>
-            <span>{stage.label}</span>
-          </div>
-        ))}
-      </div>
-
+      {queue?.unavailable && <p role="alert">Research could not load. Refresh to try again.</p>}
       {showForm ? (
+        <ReviewDrawer title="Add a research lead" subtitle="Program research" close={closePanel} busy={createLoading} error={error}>
         <form className="new-program-form" onSubmit={submitCandidate}>
           <div className="new-program-form-heading">
             <div>
-              <strong>Add A Research Lead</strong>
+              <strong>Program details</strong>
               <p>Use an official source. Saving the lead does not publish it.</p>
             </div>
             <span>Required fields are marked *</span>
@@ -5364,11 +5114,11 @@ function NewProgramCandidateQueue({ queue, actionById, createLoading, onCreate, 
             </label>
             <label className="new-program-wide-field">
               <span>Why It Fits ApplyFirst *</span>
-              <textarea required value={candidateDraft.fitReason} onChange={(event) => updateCandidateDraft('fitReason', event.target.value)} placeholder="Explain why this is a special early-career program rather than a standard internship listing." />
+              <textarea required value={candidateDraft.fitReason} onChange={(event) => updateCandidateDraft('fitReason', event.target.value)} placeholder="Describe the audience and what makes this program a fit." />
             </label>
           </div>
           <details className="new-program-more-fields">
-            <summary>More Program Context</summary>
+            <summary>Eligibility, dates and duplicate checks</summary>
             <div className="new-program-form-grid">
               <label><span>Role Areas</span><input value={candidateDraft.roles} onChange={(event) => updateCandidateDraft('roles', event.target.value)} placeholder="SWE, PM, Quant" /></label>
               <label><span>Class Years</span><input value={candidateDraft.classYears} onChange={(event) => updateCandidateDraft('classYears', event.target.value)} placeholder="Freshman, Sophomore" /></label>
@@ -5407,315 +5157,161 @@ function NewProgramCandidateQueue({ queue, actionById, createLoading, onCreate, 
             </button>
           </div>
         </form>
+        </ReviewDrawer>
       ) : null}
+      {panel && (
+        <ReviewDrawer title={panel.name} subtitle={panel.type === 'url' ? 'URL discovery' : 'Program research · ' + stages[panel.item.status]}
+          close={closePanel} error={error} busy={busy || Boolean(actionById[panel.item.id])}>
+          {panel.type === 'research' ? (
+            <ResearchDecision item={panel.item} library={opportunities} draft={getReviewDraft(panel.item)}
+              update={(field, value) => updateReviewDraft(panel.item, field, value)}
+              events={(queue.events ?? []).filter(event => event.candidateId === panel.item.id)}
+              busy={busy || Boolean(actionById[panel.item.id])}
+              transition={value => transitionCandidate(panel.item, value)} />
+          ) : (
+            <UrlDecision key={[panel.key, panel.item.currentOfficialUrl, panel.item.candidate_url].join('|')}
+              item={panel.item} explore={panel.item.program_id === exploreId} busy={busy}
+              snippet={stripHtml(panel.item.snippet || '')}
+              note={urlNotes[panel.key] || ''}
+              updateNote={note => setUrlNotes(current => ({ ...current, [panel.key]: note }))}
+              review={async decision => {
+                if (await onUrlDecision(panel.item, decision, urlNotes[panel.key])) setExpanded(null);
+              }} />
+          )}
+        </ReviewDrawer>
+      )}
 
-      {activeCandidates.length ? (
-        <div className="new-program-candidate-list">
-          {activeCandidates.map((candidate) => {
-            const reviewDraft = getReviewDraft(candidate);
-            const activeAction = actionById[candidate.id];
-            const needsProgramId = ['verified', 'added'].includes(candidate.status);
-
+      <div className="inbox-toolbar">
+        <div className="inbox-filters" role="group" aria-label="Filter by task">
+          {Object.entries({ all: 'All', ...reviewTypes }).map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={filter === id} onClick={() => selectFilter(id)}>
+              {label} <span>{queue?.unavailable && ['research', 'all'].includes(id) ? '—' : id === 'all' ? rows.length : rows.filter(row => row.type === id).length}</span>
+            </button>
+          ))}
+        </div>
+        <label className="inbox-search">
+          <AdminIcon name="search" />
+          <input type="search" aria-label="Search review inbox" placeholder="Search programs or URLs"
+            value={query} onChange={event => { setQuery(event.target.value); setLimit(12); }} />
+        </label>
+      </div>
+      {(isResearch || isUrl) && (
+        <WorkflowFilters research={isResearch} items={isResearch ? candidates : urls} selected={subset} select={selectSubset} />
+      )}
+      {incomplete && (
+        <p className="maintainer-queue-note">Queue totals are incomplete. Refresh before making decisions.</p>
+      )}
+      <div className="inbox-caption">
+        <span role="status">{visible.length} {isResearch ? (visible.length === 1 ? 'record' : 'records') : (visible.length === 1 ? 'task' : 'tasks')}{query.trim() ? ' matching your search' : ''}{isUrl && visible.length > 0 && ' · ' + new Set(visible.map(row => row.item.program_id)).size + ' distinct programs'}</span>
+        {query || filter !== 'all' ? (
+          <button type="button" onClick={() => { setQuery(''); selectFilter('all'); }}>Clear filters</button>
+        ) : <span>Priority order</span>}
+      </div>
+      {visible.length ? (
+        <ul className="inbox-list">
+          {visible.slice(0, limit).map(row => {
+            const open = expanded === row.key;
             return (
-              <article className={`new-program-candidate-card stage-${candidate.status}`} key={candidate.id}>
-                <div className="new-program-card-heading">
-                  <div>
-                    <span>{formatDisplayLabel(candidate.status)}</span>
-                    <h3>{candidate.programName}</h3>
-                    <p>{candidate.organization}</p>
+              <li key={row.key} className={open ? 'is-expanded' : ''}>
+                <button className="inbox-row" type="button" aria-expanded={open}
+                  onClick={() => { if (['research', 'url'].includes(row.type)) clearError(); setExpanded(open ? null : row.key); }}>
+                  <span className={'inbox-tag inbox-' + row.type}>{isUrl ? pageChange(row.item) : row.label}</span>
+                  <span className="inbox-program">
+                    <strong>{row.name}</strong>
+                    {row.detail && <span>{row.detail}</span>}
+                  </span>
+                  <span className="inbox-next">{open ? 'Close details' : row.action}</span>
+                  <AdminIcon name="chevron" />
+                </button>
+                {open && !panel && (
+                  <div className="inbox-detail">
+                    {renderDecision(row)}
                   </div>
-                  <a href={candidate.officialUrl} target="_blank" rel="noreferrer">Official Source</a>
-                </div>
-                <dl className="new-program-facts">
-                  <div><dt>Type</dt><dd>{candidate.opportunityType || 'Needs classification'}</dd></div>
-                  <div><dt>Confidence</dt><dd>{formatDisplayLabel(reviewDraft.confidence)}</dd></div>
-                  <div><dt>Evidence</dt><dd>{candidate.evidenceDate ? formatDateTime(candidate.evidenceDate) : 'Date not recorded'}</dd></div>
-                  <div><dt>Source</dt><dd>{formatDisplayLabel(candidate.source)}</dd></div>
-                </dl>
-                <div className="new-program-research-notes">
-                  <p><strong>Official evidence</strong>{candidate.evidenceNote}</p>
-                  <p><strong>ApplyFirst fit</strong>{candidate.fitReason}</p>
-                </div>
-                <div className="new-program-review-controls">
-                  <label>
-                    <span>Review Note *</span>
-                    <textarea value={reviewDraft.reviewNote} onChange={(event) => updateReviewDraft(candidate, 'reviewNote', event.target.value)} placeholder="Record what you checked and why this stage is justified." />
-                  </label>
-                  {candidate.status === 'candidate' ? (
-                    <label>
-                      <span>Verified Confidence</span>
-                      <select value={reviewDraft.confidence} onChange={(event) => updateReviewDraft(candidate, 'confidence', event.target.value)}>
-                        <option value="needs_review">Needs Review</option>
-                        <option value="medium">Medium</option>
-                        <option value="high">High</option>
-                      </select>
-                    </label>
-                  ) : null}
-                  {needsProgramId ? (
-                    <label>
-                      <span>Library Program ID *</span>
-                      <input value={reviewDraft.programId} onChange={(event) => updateReviewDraft(candidate, 'programId', event.target.value.toLowerCase())} placeholder="program-id-from-opportunities" />
-                    </label>
-                  ) : null}
-                </div>
-                <div className="maintainer-actions new-program-actions">
-                  {candidate.status === 'candidate' ? (
-                    <>
-                      <button type="button" disabled={!reviewDraft.reviewNote.trim() || reviewDraft.confidence === 'needs_review' || Boolean(activeAction)} onClick={() => transitionCandidate(candidate, 'verified')}>
-                        {activeAction === 'verified' ? 'Verifying...' : 'Mark Verified'}
-                      </button>
-                      <button className="maintainer-danger-action" type="button" disabled={!reviewDraft.reviewNote.trim() || Boolean(activeAction)} onClick={() => transitionCandidate(candidate, 'rejected')}>Reject</button>
-                    </>
-                  ) : null}
-                  {candidate.status === 'verified' ? (
-                    <>
-                      <button type="button" disabled={!reviewDraft.reviewNote.trim() || !reviewDraft.programId.trim() || Boolean(activeAction)} onClick={() => transitionCandidate(candidate, 'added')}>
-                        {activeAction === 'added' ? 'Updating...' : 'Mark Added'}
-                      </button>
-                      <button className="maintainer-secondary-action" type="button" disabled={!reviewDraft.reviewNote.trim() || Boolean(activeAction)} onClick={() => transitionCandidate(candidate, 'candidate')}>Return To Candidate</button>
-                    </>
-                  ) : null}
-                  {candidate.status === 'added' ? (
-                    <>
-                      <button type="button" disabled={!reviewDraft.reviewNote.trim() || !reviewDraft.programId.trim() || Boolean(activeAction)} onClick={() => transitionCandidate(candidate, 'monitored')}>
-                        {activeAction === 'monitored' ? 'Checking Source...' : 'Confirm Monitoring'}
-                      </button>
-                      <button className="maintainer-secondary-action" type="button" disabled={!reviewDraft.reviewNote.trim() || Boolean(activeAction)} onClick={() => transitionCandidate(candidate, 'verified')}>Return To Verified</button>
-                    </>
-                  ) : null}
-                </div>
-              </article>
+                )}
+              </li>
             );
           })}
-        </div>
+        </ul>
       ) : (
-        <p className="maintainer-empty">No new-program leads need a decision.</p>
+        <p className="inbox-empty">
+          {query.trim() ? 'No matches. Try another program or URL.'
+            : incomplete || queue?.unavailable ? 'No matching tasks in the loaded records.'
+            : isResearch ? 'No matching research records.' : filter === 'all' ? 'You’re caught up. No pending decisions.' : 'No pending tasks in this category.'}
+        </p>
+      )}
+      {visible.length > limit && (
+        <button className="maintainer-show-more" type="button" onClick={() => setLimit(value => value + 12)}>
+          Show {Math.min(12, visible.length - limit)} more
+        </button>
       )}
 
-      {completedCandidates.length ? (
-        <details className="new-program-completed">
-          <summary>{completedCandidates.length} Completed Or Rejected</summary>
-          <div>
-            {completedCandidates.map((candidate) => (
-              <article key={candidate.id}>
-                <span>{formatDisplayLabel(candidate.status)}</span>
-                <strong>{candidate.programName}</strong>
-                <small>{candidate.programId || candidate.organization}</small>
-              </article>
-            ))}
-          </div>
-        </details>
-      ) : null}
     </section>
   );
 }
 
-function DiscoveryCandidateReviewPanel({ candidates, loading, onReviewCandidate }) {
+function AlertDecision({ candidate, loading, activeAction, actionResult, sendAlertCandidate,
+  reviewAlertCandidate, dismissAlertCandidateResult }) {
+  const catalog = opportunities.find(item => item.id === candidate.programId);
+  const blockers = catalog && candidate.holdReason?.startsWith('Review category')
+    ? getMonitoringReadiness(catalog).blockers : [];
+  const isDryRunning = activeAction === 'dryRun';
+  const isDismissing = activeAction === 'dismiss';
   return (
-    <section className="maintainer-panel maintainer-candidate-review-panel">
-      <div className="maintainer-panel-heading">
+    <article className={`maintainer-candidate-card ${activeAction ? 'is-busy' : ''}`} key={candidate.id}>
+      <div className="maintainer-card-header">
         <div>
-          <span>URL Review</span>
-          <h2>{candidates.length} URL{candidates.length === 1 ? ' Needs' : 's Need'} Review</h2>
+          <span>{formatDisplayLabel(candidate.candidateType)}</span>
+          <h3>{candidate.programName || candidate.programId || candidate.program_id}</h3>
         </div>
-        <p>Compare both pages. Accept only an official, current source.</p>
+        {candidate.url ? (
+          <a href={candidate.url} target="_blank" rel="noreferrer">Official Source</a>
+        ) : null}
       </div>
-      <div className="maintainer-card-list">
-        {candidates.length ? (
-          candidates.map((candidate) => (
-            <article className="maintainer-candidate-card" key={candidate.id}>
-              <div className="maintainer-card-header">
-                <div>
-                  <span>{formatDisplayLabel(candidate.confidence)}</span>
-                  <h3>{candidate.programName || candidate.program_id}</h3>
-                  <p>{candidate.title || 'Untitled candidate'}</p>
-                </div>
-                <div className="candidate-link-row">
-                  <a href={candidate.candidate_url} target="_blank" rel="noreferrer">
-                    Candidate
-                  </a>
-                  {candidate.currentOfficialUrl ? (
-                    <a href={candidate.currentOfficialUrl} target="_blank" rel="noreferrer">
-                      Current
-                    </a>
-                  ) : null}
-                </div>
-              </div>
-              <dl className="candidate-source-compare">
-                <div>
-                  <dt>Candidate Host</dt>
-                  <dd>{getDisplayHost(candidate.candidate_url)}</dd>
-                </div>
-                <div>
-                  <dt>Current Host</dt>
-                  <dd>{getDisplayHost(candidate.currentOfficialUrl)}</dd>
-                </div>
-                <div>
-                  <dt>Query</dt>
-                  <dd>{candidate.discovery_query || '-'}</dd>
-                </div>
-              </dl>
-              <p className="maintainer-card-note">{candidate.reason || 'Needs maintainer review.'}</p>
-              {candidate.snippet ? <blockquote>{stripHtml(candidate.snippet)}</blockquote> : null}
-              <div className="candidate-decision-row">
-                <ul className="candidate-review-checklist" aria-label="Review checks before accepting">
-                  <li>Official owner</li>
-                  <li>Current cycle</li>
-                  <li>Audience matches</li>
-                </ul>
-                <div className="maintainer-actions">
-                  <button type="button" onClick={() => onReviewCandidate(candidate, 'accepted')} disabled={loading}>
-                    {candidate.program_id === exploreId ? 'Verify Explore posting' : 'Accept & Queue Check'}
-                  </button>
-                  <button type="button" onClick={() => onReviewCandidate(candidate, 'rejected')} disabled={loading}>
-                    Reject URL
-                  </button>
-                </div>
-              </div>
-            </article>
-          ))
-        ) : (
-          <p className="maintainer-empty">No pending discovery candidates.</p>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function MaintainerEmptyState() {
-  const steps = [
-    'Enter the Worker admin token.',
-    'Press Enter or select Load Queue.',
-    'Resolve the flagged sources, URLs, and alerts.',
-  ];
-
-  return (
-    <section className="maintainer-panel maintainer-empty-state" aria-label="Maintainer start state">
-      <div>
-        <span>Start Here</span>
-        <h2>Load The Review Queue.</h2>
-        <p>ApplyFirst will load the items that need a maintainer decision.</p>
-      </div>
-      <ol>
-        {steps.map((step) => (
-          <li key={step}>{step}</li>
-        ))}
-      </ol>
-    </section>
-  );
-}
-
-function AlertCandidateActionResult({ result, onDismiss }) {
-  const deliveries = result.deliveries ?? [];
-  const previewDeliveries = deliveries.slice(0, 3);
-  const hiddenDeliveryCount = Math.max(deliveries.length - previewDeliveries.length, 0);
-
-  return (
-    <section className={`alert-action-result ${result.tone}`} aria-label="Alert action result">
-      <div className="alert-action-result-heading">
-        <strong>{result.title}</strong>
-        <button type="button" onClick={onDismiss} aria-label="Hide alert action result" title="Hide result">
-          x
+      {candidate.holdReason && <p className="wf-warning">Held · {blockers.length ? blockers.join(' · ') : candidate.holdReason} · {candidate.latestResult}</p>}
+      <p className="maintainer-card-note">{candidate.summary || candidate.title}</p>
+      <div className="maintainer-actions">
+        <button className="maintainer-primary-action" type="button" onClick={() => sendAlertCandidate(candidate, true)} disabled={loading || Boolean(activeAction) || Boolean(candidate.holdReason)}>
+          {isDryRunning ? 'Checking…' : actionResult ? 'Refresh preview' : 'Preview alert & recipients'}
+        </button>
+        <button type="button" className="maintainer-secondary-action" onClick={() => reviewAlertCandidate(candidate, 'dismiss')} disabled={loading || Boolean(activeAction)}>
+          {isDismissing ? 'Dismissing…' : 'Dismiss alert'}
         </button>
       </div>
-      <p>{result.detail}</p>
-      {previewDeliveries.length ? (
-        <ul>
-          {previewDeliveries.map((delivery, index) => (
-            <li key={`${delivery.destination}-${delivery.status}-${index}`}>
-              <span>{formatDisplayLabel(delivery.status)}</span>
-              <em>{delivery.channel || 'email'} / {delivery.destination || 'recipient hidden'}</em>
-              {delivery.errorMessage ? <small>{delivery.errorMessage}</small> : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {hiddenDeliveryCount ? <p>{hiddenDeliveryCount} more delivery result{hiddenDeliveryCount === 1 ? '' : 's'} hidden.</p> : null}
-      <time className="alert-action-result-time" dateTime={result.generatedAt}>
-        Previewed {formatDateTime(result.generatedAt)}
-      </time>
-    </section>
-  );
-}
-
-function MonitoringReadinessQueue({ queue, onCheckSource, onFindUrl, readinessActions, loading, canLoad }) {
-  const groups = queue.groups ?? [];
-  const attentionGroup = groups.find((group) => group.key === 'attention');
-  const attentionItems = attentionGroup?.items ?? [];
-  const trackingGroups = groups.filter((group) => group.key !== 'attention');
-  const trackingCount = trackingGroups.reduce((total, group) => total + (group.items?.length ?? 0), 0);
-
-  return (
-    <section className="maintainer-panel monitoring-readiness-panel" aria-label="Monitoring readiness queue">
-      <div className="maintainer-panel-heading readiness-heading">
-        <div>
-          <span>Review Queue</span>
-          <h2>{queue.needsAttention ?? 0} Program{queue.needsAttention === 1 ? ' Needs' : 's Need'} Review</h2>
-        </div>
-        <p>Resolve these source or URL issues. Routine tracking is listed below.</p>
-      </div>
-      {attentionItems.length ? (
-        <div className="readiness-action-list">
-          {attentionItems.map((item) => (
-            <ReadinessItemCard
-              item={item}
-              key={item.programId}
-              onCheckSource={onCheckSource}
-              onFindUrl={onFindUrl}
-              activeAction={readinessActions[item.programId] ?? ''}
-              loading={loading}
-              canLoad={canLoad}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="maintainer-clear-state">
-          <strong>No source issues need review.</strong>
-          <span>Tracking continues in the background.</span>
-        </div>
+      {actionResult && (
+        <AlertPreview result={actionResult} candidate={candidate} busy={loading || Boolean(activeAction)}
+          onClose={() => dismissAlertCandidateResult(candidate.id)}
+          onConfirm={confirmation => confirmation.count
+            ? sendAlertCandidate(candidate, false, confirmation)
+            : reviewAlertCandidate(candidate, 'approve', confirmation)} />
       )}
-      {trackingGroups.length ? (
-        <details className="readiness-tracking-details">
-          <summary>View Tracking Status <span>{trackingCount}</span></summary>
-          <div className="readiness-groups">
-        {trackingGroups.map((group) => (
-          <section className="readiness-group" key={group.key}>
-            <div className="readiness-group-heading">
-              <div>
-                <span>{group.label}</span>
-                <strong>{group.items?.length ?? 0}</strong>
-              </div>
-              <p>{getReadinessGroupDescription(group.key)}</p>
-            </div>
-            <div className="readiness-item-list">
-              {group.items?.length ? (
-                group.items
-                  .slice(0, 4)
-                  .map((item) => (
-                    <ReadinessItemCard
-                      item={item}
-                      key={item.programId}
-                      onCheckSource={onCheckSource}
-                      onFindUrl={onFindUrl}
-                      activeAction={readinessActions[item.programId] ?? ''}
-                      loading={loading}
-                      canLoad={canLoad}
-                    />
-                  ))
-              ) : (
-                <p className="maintainer-empty">Nothing in this group.</p>
-              )}
-            </div>
-          </section>
-        ))}
-          </div>
-        </details>
-      ) : null}
-    </section>
+    </article>
   );
 }
 
-function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loading, canLoad }) {
+function AdminIcon({ name }) {
+  const paths = {
+    search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6',
+    chevron: 'M6 9l6 6 6-6',
+    insights: 'M4 19V9M12 19V4M20 19v-7',
+    review: 'M4 5h16v15H4z M8 12l3 3 5-6',
+    monitoring: 'M2 12h5l3-8 4 16 3-8h5',
+    activity: 'M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2',
+    tools: 'M4 7h5m4 0h7M4 17h9m4 0h3M9 4v6m8 4v6',
+    refresh: 'M20 10a8 8 0 1 0-1 7M20 4v6h-6',
+    lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
+  };
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
+}
+
+function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loading, canLoad, discoveryPaused }) {
+  const [preview, setPreview] = useState(null);
+  const check = async kind => {
+    setPreview(null);
+    const run = kind === 'source' ? onCheckSource : onFindUrl;
+    const result = await run(item.programId, item.sourceId);
+    if (result) setPreview({ kind, result });
+  };
   const isCheckingSource = activeAction === 'source';
   const isFindingUrl = activeAction === 'url';
   const hasLocalAction = Boolean(activeAction);
@@ -5732,11 +5328,16 @@ function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loadi
         </a>
       </div>
       <p>{item.action}</p>
+      <div className="sm-source-info">
+        <span>{item.url || 'No URL recorded'}</span>
+        <span>{item.lastHttpStatus ? 'HTTP ' + item.lastHttpStatus : 'No HTTP status'} · Last successful fetch {formatDateTime(item.lastSuccessfulCheckAt)}</span>
+        <span>Last verified {formatDateTime(item.lastVerifiedAt)} · Next URL search {formatDateTime(item.nextDiscoveryAt)}</span>
+      </div>
       {item.lastErrorMessage ? (
         <div className="readiness-item-diagnostics" role="note">
-          <span><strong>Live Check:</strong> {item.lastErrorMessage}</span>
-          <span><strong>Last Verified:</strong> {formatDateTime(item.lastVerifiedAt)}</span>
-          <span><strong>Last Successful Fetch:</strong> {formatDateTime(item.lastSuccessfulCheckAt)}</span>
+          <span><strong>Last check</strong> · {item.lastErrorMessage}</span>
+          {item.recovery && <span>{item.recovery.reason} · {item.recovery.count} consecutive {item.recovery.count === 1 ? 'failure' : 'failures'} · Next retry {formatDateTime(item.nextCheckAt)}</span>}
+          {item.retryNotBefore && <span>Site cooldown until {formatDateTime(item.retryNotBefore)}</span>}
         </div>
       ) : null}
       <div className="readiness-item-footer">
@@ -5755,29 +5356,25 @@ function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loadi
           </div>
         </dl>
         <div className="readiness-item-actions">
-          <button type="button" onClick={() => onCheckSource(item.programId)} disabled={!canLoad || loading || hasLocalAction}>
+          <button type="button" onClick={() => check('source')} disabled={!canLoad || loading || hasLocalAction}>
             {isCheckingSource ? 'Checking...' : 'Check Source'}
           </button>
-          <button type="button" onClick={() => onFindUrl(item.programId)} disabled={!canLoad || loading || hasLocalAction}>
-            {isFindingUrl ? 'Finding...' : 'Find URL'}
+          <button type="button" onClick={() => check('url')} disabled={discoveryPaused || !canLoad || loading || hasLocalAction}>
+            {discoveryPaused ? 'Search paused' : isFindingUrl ? 'Finding...' : 'Find URL'}
           </button>
         </div>
       </div>
+      <small className="sm-dry-note">Preview only. These checks do not save changes or send alerts.</small>
+      {preview && (
+        <div className="sm-result" aria-live="polite">
+          {preview.result.previewError ? <p role="alert">{preview.result.previewError}</p>
+            : preview.result.status === 'no_due_sources' ? <p>No page qualified for URL discovery under the current schedule and source rules.</p>
+            : preview.kind === 'source' ? <SourceRunSummary result={preview.result} />
+            : <DiscoverySearchSummary result={preview.result} />}
+        </div>
+      )}
     </article>
   );
-}
-
-function getReadinessGroupDescription(key) {
-  switch (key) {
-    case 'attention':
-      return 'Needs action: review alerts, accept exact source URLs, or resolve unclear sources.';
-    case 'ready':
-      return 'Tracking: open or deadline signals worth watching, but not necessarily blocked.';
-    case 'closed':
-      return 'Tracking: safe to keep watching, but not alert-worthy right now.';
-    default:
-      return 'Tracking: healthy monitored records waiting for their useful window.';
-  }
 }
 
 function MaintainerMetric({ label, value }) {
@@ -5786,91 +5383,6 @@ function MaintainerMetric({ label, value }) {
       <strong>{value}</strong>
       {label}
     </span>
-  );
-}
-
-function ClientErrorLogPanel({ payload }) {
-  const [showAllErrors, setShowAllErrors] = useState(false);
-  const recentErrors = payload.recent ?? [];
-  const visibleErrors = showAllErrors ? recentErrors : recentErrors.slice(0, 5);
-  const hiddenErrorCount = Math.max(recentErrors.length - visibleErrors.length, 0);
-  const summary = payload.summary ?? {};
-
-  return (
-    <section className="maintainer-panel client-error-panel" aria-label="Client reliability log">
-      <div className="maintainer-panel-heading client-error-heading">
-        <div>
-          <span>Reliability</span>
-          <h2>Student-Side Errors</h2>
-        </div>
-        <p>Sanitized failures from synced beta workspaces. Invite codes and personal details are removed.</p>
-      </div>
-
-      {payload.unavailable ? (
-        <p className="client-error-unavailable">
-          Client error reporting is unavailable. {payload.error || 'Check the Worker deployment and D1 migration.'}
-        </p>
-      ) : null}
-
-      <div className="client-error-summary" aria-label="Client error summary">
-        <span>
-          <strong>{summary.occurrences7Days ?? 0}</strong>
-          Errors In 7 Days
-        </span>
-        <span>
-          <strong>{summary.affectedWorkspaces7Days ?? 0}</strong>
-          Students Affected
-        </span>
-        <span>
-          <strong>{summary.occurrences30Days ?? 0}</strong>
-          Errors In 30 Days
-        </span>
-      </div>
-
-      <div className="client-error-list">
-        {visibleErrors.length ? (
-          visibleErrors.map((error) => (
-            <article className="client-error-item" key={error.id}>
-              <div className="client-error-topline">
-                <div>
-                  <strong>{formatClientOperation(error.operation)}</strong>
-                  <span>{error.codeLabel || 'Unknown Workspace'}</span>
-                </div>
-                <time dateTime={error.lastSeenAt}>{formatDateTime(error.lastSeenAt)}</time>
-              </div>
-              <p>{error.message || 'No diagnostic message was provided.'}</p>
-              <div className="client-error-meta">
-                {error.httpStatus ? <span>HTTP {error.httpStatus}</span> : null}
-                {error.view ? <span>{formatDisplayLabel(error.view)}</span> : null}
-                {error.programId ? <span>{error.programId}</span> : null}
-                <span>{error.occurrenceCount ?? 1} Occurrence{error.occurrenceCount === 1 ? '' : 's'}</span>
-              </div>
-              {error.stack || error.componentStack ? (
-                <details className="client-error-details">
-                  <summary>Technical Details</summary>
-                  {error.errorName ? <strong>{error.errorName}</strong> : null}
-                  {error.stack ? <pre>{error.stack}</pre> : null}
-                  {error.componentStack ? <pre>{error.componentStack}</pre> : null}
-                  <small>Fingerprint: {String(error.fingerprint || '').slice(0, 12)}</small>
-                </details>
-              ) : null}
-            </article>
-          ))
-        ) : (
-          <p className="maintainer-empty">No student-side errors have been reported.</p>
-        )}
-      </div>
-
-      {hiddenErrorCount ? (
-        <button className="review-history-toggle" type="button" onClick={() => setShowAllErrors(true)}>
-          Show {hiddenErrorCount} More Error{hiddenErrorCount === 1 ? '' : 's'}
-        </button>
-      ) : showAllErrors && recentErrors.length > 5 ? (
-        <button className="review-history-toggle" type="button" onClick={() => setShowAllErrors(false)}>
-          Show Fewer Errors
-        </button>
-      ) : null}
-    </section>
   );
 }
 
@@ -5894,119 +5406,32 @@ function formatClientOperation(operation) {
   return labels[operation] || formatDisplayLabel(operation || 'Client Error');
 }
 
-function ReviewHistoryPanel({ history, events: providedEvents }) {
-  const [activeHistoryFilter, setActiveHistoryFilter] = useState('all');
-  const [showExpandedHistory, setShowExpandedHistory] = useState(false);
-  const allEvents = providedEvents ?? buildReviewHistoryEvents(history);
-  const attentionCount = allEvents.filter((event) => event.needsAttention).length;
-  const latestEvent = allEvents[0];
-  const filters = [
-    { id: 'all', label: 'All', count: allEvents.length },
-    { id: 'attention', label: 'Needs Review', count: attentionCount },
-    { id: 'source', label: 'Sources', count: allEvents.filter((event) => event.category === 'source').length },
-    { id: 'alert', label: 'Alerts', count: allEvents.filter((event) => event.category === 'alert').length },
-  ];
-  const filteredEvents = filterReviewHistoryEvents(allEvents, activeHistoryFilter);
-  const compactHistory = filteredEvents.length > 5;
-  const visibleHistoryCount = compactHistory && !showExpandedHistory ? 4 : 12;
-  const events = filteredEvents.slice(0, visibleHistoryCount);
-  const hiddenHistoryCount = Math.max(filteredEvents.length - events.length, 0);
-
-  return (
-    <section className="maintainer-panel review-history-panel" aria-label="Maintainer review history">
-      <div className="maintainer-panel-heading review-history-heading">
-        <div>
-          <span>Audit Trail</span>
-          <h2>Recent Maintainer Activity</h2>
-        </div>
-        <p>Review the latest search runs, source checks, URL decisions, and alert attempts in one timeline.</p>
-      </div>
-
-      <div className="review-history-toolbar">
-        <div className="review-history-kpis" aria-label="Review history summary">
-          <span>
-            <strong>{allEvents.length}</strong>
-            Recent Events
-          </span>
-          <span className={attentionCount ? 'needs-attention' : ''}>
-            <strong>{attentionCount}</strong>
-            Need Review
-          </span>
-          <span>
-            <strong>{latestEvent ? formatDateTime(latestEvent.timestamp) : '-'}</strong>
-            Latest
-          </span>
-        </div>
-        <div className="review-history-filters" role="group" aria-label="Filter audit trail">
-          {filters.map((filter) => (
-            <button
-              className={activeHistoryFilter === filter.id ? 'active' : ''}
-              type="button"
-              key={filter.id}
-              onClick={() => setActiveHistoryFilter(filter.id)}
-            >
-              {filter.label}
-              <span>{filter.count}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="review-history-list">
-        {events.length ? (
-          <>
-            {events.map((event) => (
-              <article className={`history-event ${event.kind} ${event.tone}`} key={event.id}>
-                <span className="history-event-marker" aria-hidden="true" />
-                <div className="history-event-body">
-                  <div className="history-event-topline">
-                    <span>{event.type}</span>
-                    <time dateTime={event.timestamp}>{formatDateTime(event.timestamp)}</time>
-                  </div>
-                  <strong>{event.title}</strong>
-                  <p>{event.description}</p>
-                  {event.meta.length ? (
-                    <div className="history-event-meta">
-                      {event.meta.map((item) => (
-                        <span key={item}>{item}</span>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              </article>
-            ))}
-            {hiddenHistoryCount ? (
-              <button className="review-history-toggle" type="button" onClick={() => setShowExpandedHistory(true)}>
-                Show {hiddenHistoryCount} More Recent Event{hiddenHistoryCount === 1 ? '' : 's'}
-              </button>
-            ) : showExpandedHistory && compactHistory ? (
-              <button className="review-history-toggle" type="button" onClick={() => setShowExpandedHistory(false)}>
-                Show Fewer Events
-              </button>
-            ) : null}
-          </>
-        ) : (
-          <p className="maintainer-empty">
-            {activeHistoryFilter === 'attention'
-              ? 'No recent events need review.'
-              : 'No review history yet. Run search, review a URL, or check a source to start the audit trail.'}
-          </p>
-        )}
-      </div>
-    </section>
-  );
-}
+const quotaReasons = {
+  provider_quota: 'The search provider reported a usage limit.',
+  rate_limit: 'The search provider requested a slower rate.',
+  credentials: 'Check search provider authorization.',
+  provider_error: 'The search provider is temporarily unavailable.',
+  daily_limit: 'The daily request limit was reached.',
+  monthly_limit: 'The monthly request limit was reached.',
+  paced: 'The remaining daily requests are reserved for the second half of the UTC day.',
+  unavailable: 'Discovery usage tracking is unavailable. Check the database migration.',
+};
 
 function buildReviewHistoryEvents(history) {
   const searchRuns = (history.searchRuns ?? []).map((run) => ({
     id: `search-${run.id}`,
-    kind: 'history-event-search',
     category: 'search',
     tone: run.status === 'completed' && !Number(run.errorCount || 0) ? 'neutral' : 'attention',
     needsAttention: run.status !== 'completed' || Number(run.errorCount || 0) > 0,
     type: 'Search Run',
     title: `${formatDisplayLabel(run.provider)} ${run.dryRun ? 'Dry Run' : 'Search'}`,
-    description: `${run.searchedPrograms} program${run.searchedPrograms === 1 ? '' : 's'}, ${run.searchedQueries} quer${run.searchedQueries === 1 ? 'y' : 'ies'}, ${run.keptCandidates} kept, ${run.ignoredResults} ignored.`,
+    description: [
+      run.trigger === 'applied_ai' ? 'Applied AI research' : run.searchedPrograms + (run.searchedPrograms === 1 ? ' program' : ' programs'),
+      run.searchedQueries + (run.searchedQueries === 1 ? ' query' : ' queries'),
+      run.detailsAvailable === false ? 'Older details unavailable' : run.keptCandidates + ' kept, ' + run.ignoredResults + ' ignored',
+      run.reusedQueries ? run.reusedQueries + ' reused' : '',
+      run.errorMessage,
+    ].filter(Boolean).join(' · '),
     meta: [
       formatDisplayLabel(run.status),
       run.force ? 'Forced' : '',
@@ -6017,7 +5442,6 @@ function buildReviewHistoryEvents(history) {
 
   const reviewedUrls = (history.reviewedUrls ?? []).map((candidate) => ({
     id: `url-${candidate.id}`,
-    kind: candidate.status === 'accepted' ? 'history-event-accepted' : 'history-event-review',
     category: 'url',
     tone: candidate.status === 'accepted' ? 'success' : 'neutral',
     needsAttention: false,
@@ -6030,13 +5454,12 @@ function buildReviewHistoryEvents(history) {
 
   const sourceChecks = (history.sourceChecks ?? []).map((check) => ({
     id: `check-${check.id}`,
-    kind: check.newAlertCandidate || check.changed ? 'history-event-source-active' : 'history-event-source',
     category: 'source',
     tone: getSourceCheckNeedsAttention(check) ? 'attention' : 'neutral',
     needsAttention: getSourceCheckNeedsAttention(check),
     type: 'Source Check',
     title: check.programName || check.programId || 'Program source',
-    description: check.note ? summarizeSentence(check.note, 150) : check.reviewDecision || 'Source checked.',
+    description: check.note || check.reviewDecision || 'Source checked.',
     meta: [
       formatDisplayLabel(check.result),
       check.reviewDecision,
@@ -6047,35 +5470,23 @@ function buildReviewHistoryEvents(history) {
 
   const alertDeliveries = (history.alertDeliveries ?? []).map((delivery) => ({
     id: `delivery-${delivery.id}`,
-    kind: delivery.status === 'sent' ? 'history-event-delivery-sent' : 'history-event-delivery',
     category: 'alert',
     tone: delivery.status === 'sent' ? 'success' : 'attention',
     needsAttention: !['sent', 'queued', 'already_sent', 'ready'].includes(String(delivery.status || '').toLowerCase()),
-    type: 'Alert Attempt',
+    type: delivery.route ? formatDisplayLabel(delivery.route) : 'Alert Attempt',
     title: delivery.programName || delivery.programId || 'Tracked program',
-    description: delivery.errorMessage || `${formatDisplayLabel(delivery.channel)} alert to ${delivery.destination || 'masked destination'}.`,
-    meta: [formatDisplayLabel(delivery.status), delivery.destination].filter(Boolean),
+    description: [formatDisplayLabel(delivery.channel), delivery.format, delivery.requestId ? 'Subscription ' + delivery.requestId.slice(0,8) : delivery.destination].filter(Boolean).join(' · '),
+    meta: [delivery.status === 'sent' ? 'Provider accepted' : formatDisplayLabel(delivery.status)],
     timestamp: delivery.sentAt || delivery.createdAt,
   }));
 
   return [...searchRuns, ...reviewedUrls, ...sourceChecks, ...alertDeliveries].sort(
-    (first, second) => getTimestamp(second.timestamp) - getTimestamp(first.timestamp),
+    (first, second) => eventTime(second.timestamp) - eventTime(first.timestamp),
   );
 }
 
-function filterReviewHistoryEvents(events, filter) {
-  switch (filter) {
-    case 'attention':
-      return events.filter((event) => event.needsAttention);
-    case 'source':
-    case 'alert':
-      return events.filter((event) => event.category === filter);
-    default:
-      return events;
-  }
-}
-
 function getSourceCheckNeedsAttention(check) {
+  if (check.reviewDecision === 'Retry scheduled') return false;
   const reviewDecision = String(check.reviewDecision || '').toLowerCase();
   const result = String(check.result || '').toLowerCase();
   const suggestedStatus = String(check.suggestedStatus || '').toLowerCase();
@@ -6084,23 +5495,11 @@ function getSourceCheckNeedsAttention(check) {
     Boolean(check.newAlertCandidate) ||
     Boolean(check.changed) ||
     reviewDecision.includes('manual') ||
-    result.includes('needs') ||
+    /needs|fail|error/.test(result) ||
     suggestedStatus.includes('review')
   );
 }
 
-function getTimestamp(value) {
-  const parsed = value ? Date.parse(value) : Number.NaN;
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-function summarizeSentence(value, maxLength) {
-  if (!value || value.length <= maxLength) {
-    return value || '';
-  }
-
-  return `${value.slice(0, maxLength).trim()}...`;
-}
 
 function DiscoverySearchSummary({ result }) {
   const programs = result.results ?? [];
@@ -6154,6 +5553,7 @@ function DiscoverySearchSummary({ result }) {
                   ))}
                 </ul>
               ) : null}
+              <details className="wf-query"><summary>Search queries and ignored results ({program.queries?.length ?? 0})</summary>
               <ul className="discovery-query-audit-list" aria-label={`${program.programName} query audit`}>
                 {(program.queries ?? []).map((query) => (
                   <li key={`${program.programId}-${query.query}`}>
@@ -6178,6 +5578,7 @@ function DiscoverySearchSummary({ result }) {
                   </li>
                 ))}
               </ul>
+              </details>
             </article>
           ))}
         </div>
@@ -6200,6 +5601,7 @@ function SourceRunSummary({ result }) {
         <MaintainerMetric label="Writes Skipped" value={result.writesSkipped ? 'Yes' : 'No'} />
       </div>
       <div className="source-check-list">
+        {result.deferred?.map(item => <p key={item.programId}>{item.programId} · Site cooldown until {formatDateTime(item.until)}</p>)}
         {checks.length ? (
           checks.map((check) => (
             <article className={`source-check-card source-state-${getSourceStateTone(check.sourceState)}`} key={check.programId}>
@@ -6239,7 +5641,7 @@ function SourceRunSummary({ result }) {
             </article>
           ))
         ) : (
-          <p className="maintainer-empty">No source checks returned.</p>
+          !result.deferred?.length && <p className="maintainer-empty">No source checks returned.</p>
         )}
       </div>
     </section>
@@ -6275,13 +5677,6 @@ async function fetchMaintainerJson({ workerBaseUrl, adminToken, path, method = '
   }
 
   return payload;
-}
-
-function parseProgramIds(value) {
-  return String(value ?? '')
-    .split(/[\n,]/)
-    .map((item) => item.trim())
-    .filter(Boolean);
 }
 
 function getSourceStateTone(sourceState) {

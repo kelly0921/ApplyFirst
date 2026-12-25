@@ -694,7 +694,7 @@ function createVerifiedScheduleOverrides() {
     'mlt-career-prep',
     {
       cycleFrequency: 'annual',
-      expectedOpenMonths: [6, 7, 8, 9, 10, 11, 12, 1],
+      expectedOpenMonths: [6, 7, 8, 9, 10, 11, 12, 1, 2],
       lastKnownOpenAt: '2026-06-08',
       activeLeadDays: 120,
       activeCheckIntervalHours: 24,
@@ -707,7 +707,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('official_program_page', 'site:mlt.org/career-prep "Career Prep" "2029"', 'Check the MLT overview for cycle updates.'),
       ],
       scheduleNote:
-        'Career Prep 2029 remains open through the January 15, 2027 final deadline. The November 1 SWE/Technology priority deadline has passed, so monitoring and student copy should emphasize the final deadline.',
+        'Career Prep 2029 has a January 15 general round and February 15, 2027 final cutoff. Verify the cohort portal before conditional Watch delivery.',
     },
   ],
   [
@@ -1441,7 +1441,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('application_portal', 'site:applications.codepath.org CodePath "Spring 2027"', 'Find a current-cycle application portal when official links move.'),
       ],
       scheduleNote:
-        'CodePath runs term-based courses. The official page currently exposes waitlist or generic course links without one defensible current-cycle deadline, so keep alerts in review until a dated application is found.',
+        'Spring 2027 placement assessments are due January 31. Verify current course dates and the reviewed portal destination. Require new confirmation for later terms.',
     },
   ],
   [
@@ -1482,7 +1482,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('current_cycle_deadline', 'site:tech.seo-usa.org "SEO Tech Developer" "2027" "deadline"', 'Find the next application window if the page updates.'),
       ],
       scheduleNote:
-        'Core window January 12 to March 1, 2027. Verify the application form separately from the Academy.',
+        'Core lists January 12 to March 1, 2027. The FAQ differs. Hold until a maintainer verifies the new Core form and dates separately from the Academy.',
     },
   ],
   [
