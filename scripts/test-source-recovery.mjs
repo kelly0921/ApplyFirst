@@ -1,3 +1,7 @@
+import { opportunities } from '../src/opportunities.js';
+import { manualSourceReview } from '../src/source-review-notes.js';
+import { classifySourceText } from '../workers/applyfirst-watch-worker.js';
+import { admissionsSignal, admissionsText } from '../workers/admissions-source.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -37,4 +41,41 @@ test('retry dates override a shorter local delay and persistent errors reach a b
   assert.equal(recoverySchedule({failure_count:50},'timeout',null,now.toISOString()).hours,168);
   assert.equal(recoverySchedule({failure_count:50},'blocked',403,now.toISOString()).hours,336);
   assert.equal(recoverySchedule({has_watch:1},'timeout',null,now.toISOString()).hours,1);
+});
+
+test('manual observations belong only to the exact failing program and URL', () => {
+  const items = opportunities.map(o => ({ programId:o.id, url:o.monitorUrl || o.url, lastErrorMessage:'Blocked' }));
+  assert.equal(items.filter(manualSourceReview).length, 17);
+  for (const item of items) {
+    assert.equal(manualSourceReview({...item, lastErrorMessage:''}), null);
+    assert.equal(manualSourceReview({...item, url:'https://example.invalid/other'}), null);
+  }
+});
+
+test('shared pages and retired event links cannot trigger a different application', () => {
+  for (const id of ['nvidia-ignite','hrt-inside-hrt','hrt-women-trading-technology',
+    'citadel-conference-travel-grant','citadel-datathon-watch','bloomberg-nextgen-leadership-summit']) {
+    const o = opportunities.find(o => o.id === id);
+    const result = classifySourceText('Applications are now open. Apply now by January 11, 2027.',
+      {program_id:id,program_name:o.name,url:o.monitorUrl || o.url},new Date('2026-12-25'));
+    assert.equal(result.suggestedStatus,'watching',id);
+    assert.equal(result.result,'Exact posting needed',id);
+  }
+});
+
+test('admissions monitoring rejects mismatched articles, repeated sections and ambiguous dates', () => {
+  const id = 'break-through-tech-ai-program';
+  const o = opportunities.find(o => o.id === id);
+  const source = {program_id:id, url:o.monitorUrl || o.url};
+  const body = 'Break Through Tech AI Program (Summer/Fall 2027) Summer / Fall 2027 AI Program ' +
+    'application is now open. Applications are due by March 1, 2027. Apply now.';
+  const article = {id:54057675102235,locale:'en-us',html_url:source.url,draft:false,body};
+  const read = fields => admissionsText(source,{article:{...article,...fields}},s=>s);
+  for (const change of [{id:1},{locale:'fr'},{html_url:'https://example.invalid/'},{body:body+body},{body:''}]) {
+    assert.throws(()=>read(change));
+  }
+  assert.equal(admissionsSignal(id,read({}),'2027-03-03'),'expired');
+  for (const changed of [body+' Applications closed.',body+' Applications are due by February 4, 2027.',body.replace('March 1','May 2'),body.replace('Apply now','')]) {
+    assert.equal(admissionsSignal(id,changed,'2026-12-25'),'review');
+  }
 });

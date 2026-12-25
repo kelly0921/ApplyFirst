@@ -1,3 +1,4 @@
+import { manualSourceReview } from './source-review-notes.js';
 import { Activity, AdminTools } from './AdminOperations';
 import { parseProgramIds, eventTime } from './admin-operations';
 import { ResearchDecision, UrlDecision, ReviewDrawer, WorkflowFilters } from './ResearchReview';
@@ -5305,6 +5306,7 @@ function AdminIcon({ name }) {
 }
 
 function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loading, canLoad, discoveryPaused }) {
+  const manualReview = manualSourceReview(item);
   const [preview, setPreview] = useState(null);
   const check = async kind => {
     setPreview(null);
@@ -5336,6 +5338,7 @@ function ReadinessItemCard({ item, onCheckSource, onFindUrl, activeAction, loadi
       {item.lastErrorMessage ? (
         <div className="readiness-item-diagnostics" role="note">
           <span><strong>Last check</strong> · {item.lastErrorMessage}</span>
+          {manualReview && <span><strong>Manual review · {manualReview.date}</strong> · {manualReview.note}</span>}
           {item.recovery && <span>{item.recovery.reason} · {item.recovery.count} consecutive {item.recovery.count === 1 ? 'failure' : 'failures'} · Next retry {formatDateTime(item.nextCheckAt)}</span>}
           {item.retryNotBefore && <span>Site cooldown until {formatDateTime(item.retryNotBefore)}</span>}
         </div>

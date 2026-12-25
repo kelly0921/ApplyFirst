@@ -398,6 +398,12 @@ function chunkRows(rows, chunkSize) {
 }
 
 function createScheduleProfile(opportunity) {
+  if (opportunity.retired) return {
+    cycleFrequency: 'unknown', expectedOpenMonths: [], lastKnownOpenAt: null,
+    activeLeadDays: 0, activeCheckIntervalHours: 24, warmupCheckIntervalHours: 72,
+    dormantCheckIntervalDays: 30, discoveryCheckIntervalHours: 72,
+    sourceVolatility: 'stable_application_page', discoveryQueries: [], scheduleNote: opportunity.sourceNote,
+  };
   const timingText = [
     opportunity.openDate,
     opportunity.deadline,
@@ -1989,27 +1995,6 @@ function createVerifiedScheduleOverrides() {
     },
   ],
   [
-    'code2040-fellows-program',
-    {
-      cycleFrequency: 'annual',
-      expectedOpenMonths: [4, 5, 6],
-      lastKnownOpenAt: '2025-04-28',
-      activeLeadDays: 120,
-      activeCheckIntervalHours: 24,
-      warmupCheckIntervalHours: 168,
-      dormantCheckIntervalDays: 30,
-      discoveryCheckIntervalHours: 72,
-      sourceVolatility: 'moving_cycle_page',
-      discoveryQueries: [
-        createDiscoveryQuery('official_fellows_page', 'site:programs.code2040.org/pages/fellows "2027 Fellows"', 'Check for a new official Code2040 cycle.'),
-        createDiscoveryQuery('official_programs_page', 'site:code2040.org/programs "Fellows Program" 2027', 'Confirm the next program structure and eligibility.'),
-        createDiscoveryQuery('current_cycle_deadline', 'site:programs.code2040.org "2027" "application closes"', 'Find the next official application deadline.'),
-      ],
-      scheduleNote:
-        'The 2026 Fellows cycle is closed and no 2027 cycle is announced. Begin discovery before the prior spring application window and never reuse the 2026 dates.',
-    },
-  ],
-  [
     'cme-software-engineering-fellowship-2027',
     {
       cycleFrequency: 'annual',
@@ -2355,6 +2340,10 @@ function inferLastKnownOpenAt(text) {
 }
 
 function buildDiscoveryQueries(opportunity) {
+  if (opportunity.id === 'bloomberg-nextgen-leadership-summit') return [
+    createDiscoveryQuery('official_event', 'site:bloomberg.avature.net/events "NextGen Leadership Summit" "New York"', 'Review a new event ID and confirm dates before replacing the retired event.'),
+    createDiscoveryQuery('official_program_page', 'site:bloomberg.com "NextGen Leadership Summit" "New York"', 'Check for an official summit announcement with application details.'),
+  ];
   const hostname = getHostname(opportunity.url);
   const organizationHostname = getHostname(opportunity.previousUrl) || hostname;
   const currentYear = new Date().getFullYear();

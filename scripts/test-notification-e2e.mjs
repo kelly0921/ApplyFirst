@@ -2300,3 +2300,50 @@ test('release pause blocks manual, scheduled and setup emails while monitoring a
   assert.equal(l.mail.length,0);
   assert.equal(l.batches().length,0);
 });
+
+test('published admissions articles recover a blocked source and isolate the correct intake', async t => {
+  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-12-26T12:00Z')});
+  const l = lab(t);
+  for (const [id, articleId, body, expected] of [
+    ['break-through-tech-ai-program', 54057675102235,
+      'Break Through Tech Sprinternships (Spring/Summer 2027) Applications are closed. ' +
+      'Break Through Tech AI Program (Summer/Fall 2027) The Summer / Fall 2027 AI Program application is now open. ' +
+      'Applications are due by March 1, 2027. Apply Now. Break Through Tech Agentic AI Program (Winter) Closed.', 'open'],
+    ['break-through-tech-agentic-ai', 56270638773275,
+      'Winter applications are closed. The Summer 2027 Agentic AI program will open in early 2027. Join the interest form.', 'opening_soon'],
+  ]) {
+    const url = l.one('select url from official_sources where program_id=?',id).url;
+    const feed = 'https://breakthroughtechadmissions.zendesk.com/api/v2/help_center/en-us/articles/' + articleId + '.json';
+    const article = { id: articleId, locale:'en-us', html_url:url, draft:false, body };
+    l.run("update official_sources set enabled=1,last_http_status=403,last_error_message='Blocked',failure_count=2 where program_id=?",id);
+    const check = () => l.api('/watch/run',{ force:true, programIds:[id], dryRun:false });
+    const record = () => l.one('select * from official_sources where program_id=?',id);
+    l.run('update program_delivery_catalog set delivery_enabled=1 where program_id=?',id);
+    l.pages.set(feed, Response.json({article}));
+    const restored = await check();
+    assert.equal(restored.alertCandidates, 0);
+    assert.equal(record().failure_count, 0, record().last_error_message);
+    assert.equal(record().last_http_status, 200);
+    assert.equal(l.one('select status from program_alert_states where program_id=?',id).status, expected);
+    l.pages.set(feed, Response.json({article:{...article,draft:true}}));
+    await check();
+    assert.match(record().last_error_message,/published admissions article/);
+  }
+  assert.equal(l.mail.length,0);
+});
+
+for (const sameDeadline of [true, false]) {
+  test('first readable check after outage ' + (sameDeadline ? 'confirms a known application' : 'detects a different window'), async t => {
+    const w = sourceRecoveryLab(t);
+    await w.check();
+    w.run("update source_schedule_profiles set curated_status='open', curated_status_reviewed_at=?, curated_deadline=? where program_id=?",
+      iso(-1), sameDeadline ? date(12) : date(-7), program);
+    w.advance(2);
+    w.reply(() => new Response('Applications are open. Apply now. Eligible students may apply by ' + date(12) + '.'));
+    const result = await w.check();
+    assert.equal(result.alertCandidates, sameDeadline ? 0 : 1);
+    assert.equal(w.row().failure_count, 0);
+    assert.equal(w.one('select status from program_alert_states where program_id=?',program).status,'open');
+    assert.equal(w.mail.length, 0);
+  });
+}

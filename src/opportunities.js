@@ -861,7 +861,7 @@ export const opportunities = [
     sourceNote: 'Summer intake announced for early 2027. The winter intake is closed. The interest form requests updates.',
     detailBasis: 'Official program and intake review, December 17, 2026.',
     editionReviewed: true,
-    lastChecked: '2026-12-17',
+    lastChecked: '2026-12-25',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
     deliveryEnabled: false,
   },
@@ -1088,7 +1088,7 @@ export const opportunities = [
       'Keep a technical resume and project portfolio ready, search NVIDIA university roles for Ignite language, and verify the exact location and discipline before applying.',
     sourceNote:
       'Official NVIDIA sources confirm the twelve-week freshman and sophomore pre-internship. LuisaE/opportunities also flags Ignite, but opening timing from lead lists is not sufficient for an alert.',
-    lastChecked: '2026-10-05',
+    lastChecked: '2026-12-25',
     statusReviewedAt: '2026-10-05T13:00:00.000Z',
   },
   {
@@ -1804,7 +1804,7 @@ export const opportunities = [
       'Prepare a 200-400 word leadership example and a two-to-three-minute YouTube video describing what diversity means to you and how companies should support inclusion.',
     sourceNote:
       "The official L'Oréal posting says the 2027 virtual fellowship is open through December 31, 2026. It does not restrict applicants to a particular major or state that the fellowship is paid, so compensation remains unconfirmed.",
-    lastChecked: '2026-11-20',
+    lastChecked: '2026-12-25',
     statusReviewedAt: '2026-11-20T07:42:11.959Z',
   },
   {
@@ -2146,26 +2146,28 @@ export const opportunities = [
     confidence: 'medium',
     funding: 'Free',
     location: 'New York, NY',
-    url: 'https://bloomberg.avature.net/events/EventDetailsPage?jobId=21511&source=LinkedIn&tags=lvalleburgue',
-    previousUrl: '',
-    openDate: 'August 26-27, 2026 event in New York City',
-    deadline: 'Application deadline was listed as August 7, 2026; use as previous-cycle context after the event',
+    url: 'https://bloomberg.com/company/early-career/',
+    actionLabel: 'Bloomberg Early Careers',
+    deliveryEnabled: false,
+    monitorUrl: 'https://bloomberg.avature.net/events/EventDetailsPage?jobId=21511&source=LinkedIn&tags=lvalleburgue',
+    openDate: 'Next application window unconfirmed',
+    deadline: 'No current deadline confirmed',
     tags: ['Analytics', 'Sales', 'Finance', 'Leadership'],
     description:
       'Bloomberg NextGen Leadership Summit is an early-career leadership and career-readiness event for students exploring Bloomberg’s financial data, analytics, client-service, and business-technology paths.',
     eligibilitySummary:
-      'External listing points to students graduating between December 2027 and May 2028 with U.S. work authorization; verify the Bloomberg Avature page before alerts.',
+      'The 2026 eligibility terms are historical. Check the next official event listing for graduation and work authorization requirements.',
     experienceSummary:
       'Students attend leadership, communication, and career-readiness programming, network with Bloomberg employees and recruiters, and learn about Bloomberg products, culture, and future internship or full-time paths.',
     detailBasis:
-      'User-provided Bloomberg Avature link plus external campus listing; direct source detail needs maintainer verification.',
+      'The August 2026 event link no longer resolves. The career site is for reference only.',
     why:
       'Useful for students interested in finance, analytics, client-facing technology, and Bloomberg internship pathways.',
     prep:
-      'Prepare finance and analytics interest, client-service examples, and verify the Avature event page before applying.',
+      'Watch for an official listing for the next New York summit.',
     sourceNote:
-      'Bloomberg Avature link was provided by the user; campus listings describe an August 26-27, 2026 New York event with Bloomberg business exposure and an August 7, 2026 application deadline.',
-    lastChecked: '2026-08-22',
+      'The prior event page returned 404. Keep Watch preferences and require a confirmed new event before any alerts.',
+    lastChecked: '2026-12-25',
   },
   {
     id: 'jane-street-bridge-watch',
@@ -2592,7 +2594,7 @@ export const opportunities = [
     category: 'Discovery Program',
     classYears: ['Freshman'],
     timing: 'Summer',
-    status: 'expectedSoon',
+    status: 'open',
     confidence: 'high',
     funding: 'Paid program',
     location: 'Eligible U.S. markets',
@@ -2612,11 +2614,11 @@ export const opportunities = [
     why:
       'A strong early leadership pathway for students who want paid experience, nonprofit exposure, and a sponsor-backed signal before later internship recruiting.',
     prep:
-      'Prepare community-impact and leadership examples, a two-page resume, college transcript, and two eligible references before applications open December 14. Confirm that you can reside and commute within an eligible market.',
+      'Prepare community-impact and leadership examples, a two-page resume, college transcript, and two eligible references before February 15. Confirm that you can reside and commute within an eligible market.',
     sourceNote:
       'The official page says 2027 applications run December 14, 2026 through February 15, 2027. This is not nationally location-flexible: applicants must reside in an eligible program market and commute to the assigned nonprofit placement.',
-    lastChecked: '2026-11-16',
-    statusReviewedAt: '2026-11-16T19:45:00.000Z',
+    lastChecked: '2026-12-25',
+    statusReviewedAt: '2026-12-25T03:15:00.000Z',
   },
   {
     id: 'codepath-futureforce-tech-launchpad',
@@ -2775,14 +2777,14 @@ export const opportunities = [
     experienceSummary:
       'Track-specific programming in New York, Salt Lake City, or Dallas; the Dallas track is focused on engineering.',
     detailBasis:
-      'The Goldman Sachs program page still shows the prior October 4 deadline, graduation window, locations, and business tracks, but its Apply Now destination is unavailable and no new cycle is posted.',
+      'Goldman Sachs marks applications closed. The program runs from fall 2026 through spring 2027, with timing and locations varying by track.',
     why:
       'A current second-year discovery program with a dedicated engineering path and direct exposure to future Goldman Sachs internship recruiting.',
     prep:
       'Save the program if it fits and watch for a future application cycle or replacement application route.',
     sourceNote:
-      'The audited 2026 deadline passed on October 4. The official program page remains available, while its prior application route is unavailable, so ApplyFirst is monitoring for the next cycle.',
-    lastChecked: '2026-10-05',
+      'Applications are closed. Spring 2027 refers to program participation. The next application window is unconfirmed.',
+    lastChecked: '2026-12-25',
     statusReviewedAt: '2026-10-05T17:12:30.926Z',
   },
   {
@@ -2815,7 +2817,7 @@ export const opportunities = [
       'Use the closed cycle to understand eligibility and prepare a resume before the next application window appears.',
     sourceNote:
       'Official Goldman Sachs page confirms the program and first-year eligibility but marks the Spring 2026 application as closed.',
-    lastChecked: '2026-09-26',
+    lastChecked: '2026-12-25',
   },
   {
     id: 'citadel-discover-watch',
@@ -2838,7 +2840,7 @@ export const opportunities = [
     description:
       'Discover Citadel is a two-day New York program where first- and second-year students explore Citadel and Citadel Securities through team sessions, networking, intellectual competitions, mock interviews, and exposure to quantitative research, software engineering, and trading.',
     eligibilitySummary:
-      'Students at universities in the U.S. or Canada graduating between December 2028 and June 2030; applicants must be at least 18 and submit a resume with GPA.',
+      'Undergraduates in good standing, age 18 or older, attending a university in a U.S. state or territory, Washington, DC, or Canada and graduating between December 2028 and June 2030. Submit a resume with GPA.',
     experienceSummary:
       'Two in-person days in New York with travel, two hotel nights, ground transportation, and meals provided under the official program terms.',
     detailBasis:
@@ -2849,7 +2851,7 @@ export const opportunities = [
       'Prepare a resume with GPA, relevant academic or technical work links, and a clear preference across software engineering, quantitative research, or trading.',
     sourceNote:
       'Official Citadel application page confirms the U.S. event is in New York in early April 2027 and applications close March 5, 2027.',
-    lastChecked: '2026-09-26',
+    lastChecked: '2026-12-25',
   },
   {
     id: 'citadel-datathon-watch',
@@ -2881,8 +2883,8 @@ export const opportunities = [
     prep:
       'Practice data analysis, Python, probability, and explaining tradeoffs under time pressure.',
     sourceNote:
-      'Official Citadel programs page lists Datathon for undergraduates interested in math and computer science challenges.',
-    lastChecked: '2026-08-22',
+      'The January 11, 2027 deadline is specific to the Women’s Datathon. Check the listing for your event.',
+    lastChecked: '2026-12-25',
   },
   {
     id: 'citadel-womens-datathon-2027',
@@ -2904,7 +2906,7 @@ export const opportunities = [
     description:
       'Citadel Women’s Datathon is an early-career data competition where undergraduate teams analyze a large dataset, build evidence-based solutions, and present their findings to judges in a market-focused environment.',
     eligibilitySummary:
-      'Undergraduate students age 18 or older attending a university in the United States, U.S. territories, Washington, DC, or Canada, with an expected graduation date between December 2028 and June 2030.',
+      'Undergraduates in good standing, age 18 or older, attending a university in a U.S. state or territory, Washington, DC, or Canada and graduating between December 2028 and June 2030.',
     experienceSummary:
       'The in-person event takes place in Miami in early February 2027. Participants work in teams on data, mathematics, and technology challenges; Citadel’s Datathon program offers cash prizes and potential interview eligibility.',
     detailBasis:
@@ -2915,7 +2917,7 @@ export const opportunities = [
       'Apply before January 11 and prepare examples of data analysis, Python, statistics, quantitative reasoning, and collaborative problem-solving.',
     sourceNote:
       'The event-specific Citadel application is live and should be tracked separately from the evergreen Datathon overview. Citadel does not list travel or lodging support on the official pages reviewed.',
-    lastChecked: '2026-11-16',
+    lastChecked: '2026-12-25',
     statusReviewedAt: '2026-11-16T19:45:00.000Z',
   },
   {
@@ -2949,7 +2951,7 @@ export const opportunities = [
       'Practice probability, expected value, market intuition, and team communication.',
     sourceNote:
       'Official Citadel programs page lists Trading Invitational as an undergraduate trading-skills event.',
-    lastChecked: '2026-08-22',
+    lastChecked: '2026-12-25',
   },
   {
     id: 'citadel-conference-travel-grant',
@@ -2963,7 +2965,7 @@ export const opportunities = [
     funding: 'Travel support',
     location: 'Conference travel',
     url: 'https://www.citadel.com/careers/programs-and-events/conference-travel-grant/',
-    applicationUrl: 'https://www.citadel.com/careers/programs-and-events/conference-travel-grant/apply-for-the-conference-travel-grant-other/',
+    actionLabel: 'View conference grants',
     monitorUrl: 'https://www.citadel.com/careers/programs-and-events/conference-travel-grant/apply-for-the-conference-travel-grant-other/',
     previousUrl: 'https://www.citadel.com/careers/programs-and-events/',
     openDate: 'Watch Citadel programs page for grant windows',
@@ -2982,8 +2984,8 @@ export const opportunities = [
     prep:
       'Identify a relevant conference, prepare impact rationale, and track application windows early.',
     sourceNote:
-      'Official Citadel programs page lists Conference Travel Grant for rising STEM talent including undergraduates.',
-    lastChecked: '2026-08-22',
+      'Choose your conference first. The general application is for events missing from the list. Check the terms for your specific conference.',
+    lastChecked: '2026-12-25',
   },
   {
     id: 'break-through-tech-ai-program',
@@ -3013,7 +3015,7 @@ export const opportunities = [
     weeklyCommitment: 'Three-hour live lab Tuesday or Wednesday evenings ET',
     applicationUrl: 'https://breakthroughtechadmissions.zendesk.com/hc/en-us/articles/54057675102235-2026-2027-Key-Admissions-Dates-and-Deadlines',
     editionReviewed: true,
-    lastChecked: '2026-12-17',
+    lastChecked: '2026-12-25',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
     requiresConfirmation: true,
   },
@@ -3587,7 +3589,7 @@ export const opportunities = [
       'Keep programming, probability, quantitative problem-solving, and technical-curiosity examples ready while ApplyFirst watches for the January 2028 application.',
     sourceNote:
       'The official HRT student page now says January 2027 applications are closed and asks students to check back for January 2028 applications.',
-    lastChecked: '2026-11-02',
+    lastChecked: '2026-12-25',
     statusReviewedAt: '2026-11-02T13:58:25.312Z',
   },
   {
@@ -3603,7 +3605,7 @@ export const opportunities = [
     location: 'New York City',
     url: 'https://www.hudsonrivertrading.com/student-opportunities/',
     previousUrl: '',
-    openDate: 'The official program page is live; no active application is currently available',
+    openDate: 'Spring program listed. No current Inside HRT application confirmed',
     deadline: 'Next application deadline has not been posted',
     tags: ['Software engineering', 'Quant', 'STEM', 'First-year students', 'Second-year students'],
     description:
@@ -3620,7 +3622,7 @@ export const opportunities = [
       'Prepare a current resume and examples from STEM coursework or projects while ApplyFirst watches for the next active application.',
     sourceNote:
       'Official HRT page lists Inside HRT as a three-day NYC spring program for first- and second-year STEM students, but its current destination returns no active application.',
-    lastChecked: '2026-09-26',
+    lastChecked: '2026-12-25',
   },
   {
     id: 'hrt-explore-hrt-us',
@@ -3630,14 +3632,15 @@ export const opportunities = [
     discoveryScope: 'core',
     classYears: [],
     audienceLabel: '2029 graduates',
-    timing: 'To Be Announced',
+    timing: 'Spring',
     status: 'verifyManually',
     confidence: 'needsReview',
     funding: 'Unconfirmed',
     location: 'New York, London, Singapore and Mumbai listed by HRT',
     programDuration: 'Multi-day',
-    url: 'https://www.hudsonrivertrading.com/hrt-job/explore-hrt/',
-    previousUrl: 'https://www.hudsonrivertrading.com/student-opportunities/',
+    url: 'https://www.hudsonrivertrading.com/student-opportunities/',
+    monitorUrl: 'https://www.hudsonrivertrading.com/hrt-job/explore-hrt/',
+    previousUrl: 'https://www.hudsonrivertrading.com/hrt-job/explore-hrt/',
     openDate: '',
     deadline: '',
     tags: ['Quantitative trading', 'STEM'],
@@ -3646,9 +3649,9 @@ export const opportunities = [
     why: 'Trading and technology sessions with individual mentorship. Verify each local application, dates and travel terms before sharing.',
     prep: 'Check the official eligibility and participation requirements before applying.',
     sourceNote: 'Trading and technology sessions with individual mentorship. Verify each local application, dates and travel terms before sharing.',
-    detailBasis: 'Official program and intake review, December 17, 2026.',
+    detailBasis: 'The student page lists Spring 2027. Verify the exact region and live form before treating it as open.',
     editionReviewed: true,
-    lastChecked: '2026-12-17',
+    lastChecked: '2026-12-25',
     statusReviewedAt: '2026-12-18T03:25:00.000Z',
     deliveryEnabled: false,
   },
@@ -4629,39 +4632,6 @@ export const opportunities = [
     statusReviewedAt: '2026-10-26T12:58:56.584Z',
   },
   {
-    id: 'code2040-fellows-program',
-    name: 'Code2040 Fellows Program',
-    organization: 'Code2040',
-    category: 'Fellowship',
-    classYears: ['All class years'],
-    timing: 'Fall',
-    status: 'watching',
-    confidence: 'high',
-    funding: 'Free program; summit travel and lodging covered in the latest cycle',
-    location: 'Virtual across the United States, with an in-person summit',
-    url: 'https://programs.code2040.org/pages/fellows',
-    previousUrl: 'https://www.code2040.org/programs',
-    openDate: 'The 2027 application cycle is not announced',
-    deadline: 'No 2027 application deadline is posted',
-    tags: ['Software Engineering', 'AI', 'UX/UI', 'Career accelerator', 'Mentorship', 'Black and Latinx students'],
-    description:
-      'The Code2040 Fellows Program is a ten-month career accelerator for Black and Latinx college students pursuing technology opportunities. Fellows receive internship-search support, technical interview resources, racial-equity advocacy education, workshops, mentorship, community programming, and access to a national network of technologists.',
-    eligibilitySummary:
-      'Students attending a U.S. college or university who identify as Black and/or Latinx, have coding experience, seek a technology internship in areas such as software engineering, AI, or UX/UI, and will return to school after the internship summer. Exact eligibility must be refreshed for the next cycle.',
-    experienceSummary:
-      'The latest published cycle ran for ten months with mostly virtual programming, monthly synchronous workshops, asynchronous technical preparation, mentor support, a hackathon, and an in-person summit with travel and lodging covered.',
-    detailBasis:
-      'Official Code2040 Fellows pages for the completed 2026 cycle, reviewed October 26, 2026. No 2027 cycle is announced.',
-    why:
-      'A national, selective technology fellowship that combines discovery, internship access, mentorship, and sustained support for students underrepresented in tech.',
-    prep:
-      'Join the Code2040 student newsletter, keep a resume and code sample current, and wait for a dated 2027 application page before treating the program as open.',
-    sourceNote:
-      'Official Code2040 pages confirm the program structure and latest-cycle eligibility, while the trusted underclassmen opportunity list independently identifies it as a fellowship lead. The 2026 application is closed, so monitor for a new official cycle without reusing prior dates.',
-    lastChecked: '2026-10-26',
-    statusReviewedAt: '2026-10-26T12:58:56.584Z',
-  },
-  {
     id: 'cme-software-engineering-fellowship-2027',
     name: 'Software Engineering Fellowship',
     organization: 'CME Group',
@@ -4733,6 +4703,27 @@ export const opportunities = [
   : program);
 
 export const monitoringOnlySources = [
+  // Preserve the program ID for historical decisions and saved records.
+  {
+    id: 'code2040-fellows-program',
+    name: 'Code2040 Fellows Program',
+    organization: 'Code2040',
+    category: 'Fellowship',
+    classYears: [],
+    timing: 'Ended',
+    status: 'closed',
+    confidence: 'high',
+    url: 'https://www.code2040.org/',
+    previousUrl: 'https://programs.code2040.org/pages/fellows',
+    tags: ['Archived'],
+    openDate: '',
+    deadline: '',
+    sourceNote: 'Code2040 announced its final program and the end of operations.',
+    lastChecked: '2026-12-25',
+    monitoringEnabled: false,
+    deliveryEnabled: false,
+    retired: true,
+  },
   {
     id: 'grok-campus-lead-spring-2027',
     name: 'Grok Campus Lead — Spring 2027',

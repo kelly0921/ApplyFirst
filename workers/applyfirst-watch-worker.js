@@ -1,3 +1,4 @@
+import { admissionsEndpoint, admissionsText, admissionsSignal } from './admissions-source.js';
 import { applicationDeadline, verifyPrepIntake } from './prep-intakes.js';
 import { plannerTrace, writeDecisions, notificationHistory } from './notification-decisions.js';
 import { recoveryPolicy, recoverySchedule, sourceHttpError } from './source-recovery.js';
@@ -4629,7 +4630,14 @@ async function checkOfficialSource(env, source, options = {}) {
   const openingDetected = analysis.reviewDecision === 'Alert Candidate' && analysis.suggestedStatus === 'open';
   const autoSendableOpening = isAutoSendableOpening(analysis);
   const previousStatus = source.status_before_failure || previousAlertState?.status || '';
-  const openTransition = !errorMessage && autoSendableOpening && previousStatus !== 'open' && source.delivery_enabled !== 0;
+  // A first readable snapshot after an outage can confirm a window already
+  // published in the catalog. Restore health without announcing a new opening.
+  const confirmsKnownWindow = !previousSnapshot && source.failure_count > 0 &&
+    source.curated_status === 'open' && /^[a-z]+ \d{1,2}, 20\d{2}$/i.test(analysis.detectedSignal) &&
+    (source.curated_deadline === analysis.detectedSignal ||
+      source.curated_deadline?.startsWith(analysis.detectedSignal + ' at '));
+  const openTransition = !errorMessage && autoSendableOpening && previousStatus !== 'open' &&
+    !confirmsKnownWindow && source.delivery_enabled !== 0;
   const openingNeedsReview =
     openingDetected && !autoSendableOpening && !['open', 'open_review'].includes(previousStatus);
   const reviewCandidate =
@@ -10427,6 +10435,16 @@ async function readTextWithLimit(response, maxBytes) {
 }
 
 async function fetchOfficialSourceDocument(source, env) {
+  const article = admissionsEndpoint(source);
+  if (article) {
+    const response = await fetchWithSourceTimeout(article, env, 'application/json', 'manual');
+    if (!response.ok) throw sourceHttpError(response, 'Admissions article');
+    const rawText = await readTextWithLimit(response, MAX_SOURCE_BYTES);
+    let data;
+    try { data = JSON.parse(rawText); }
+    catch { throw new Error('Admissions article returned an unreadable response.'); }
+    return { httpStatus: response.status, rawText, normalizedText: admissionsText(source, data, normalizePageText) };
+  }
   const form = akunaForms.get(source.program_id);
   if (form) {
     const endpoint = 'https://boards-api.greenhouse.io/v1/boards/akunacapital/jobs/' + form.job + '?questions=true';
@@ -10500,7 +10518,10 @@ async function fetchOfficialSourceDocument(source, env) {
   if (prepIntakes.has(source.program_id) && response.url && response.url !== source.url) {
     throw new Error('Review the changed application destination before enabling Watch.');
   }
-  const rawText = await readTextWithLimit(response, MAX_SOURCE_BYTES);
+  // These large university pages place program details after the standard cutoff.
+  const limit = ['bank-of-america-student-leaders','nvidia-ignite'].includes(source.program_id)
+    ? 500_000 : MAX_SOURCE_BYTES;
+  const rawText = await readTextWithLimit(response, limit);
   const structuredText = extractStructuredJobPostingText(rawText, new Date(), source);
   const framerSearchIndexUrl = extractFramerSearchIndexUrl(rawText);
   let framerText = '';
@@ -10649,6 +10670,28 @@ function classifySourceText(sourceText, source, referenceDate = new Date(), veri
   const id = source.program_id;
   const page = sourceText.trim().replace(/\s+/g, ' ');
   const hold = reason => buildAnalysis(reason, 'watching', 'medium', 'Monitor Only', '', source, page, '');
+  const admissions = admissionsSignal(id, page, referenceDate);
+  if (admissions) {
+    if (admissions === 'expired') return hold('Deadline passed');
+    if (admissions === 'upcoming') return buildAnalysis('Summer intake announced', 'expectedSoon',
+      'high', 'Prep Watch', '', source, page, '');
+    if (admissions === 'open' && admissionsEndpoint(source)) {
+      return buildAnalysis('Application opened', 'open', 'high', 'Alert Candidate', 'opening',
+        source, page, 'March 1, 2027');
+    }
+    return buildAnalysis('Verify admissions dates', 'verifyManually', 'needsReview', 'Manual Review',
+      '', source, page, '');
+  }
+  // Shared pages also advertise unrelated applications. A new direct URL
+  // can re-enter classification after the specific posting is reviewed.
+  if ((id === 'nvidia-ignite' && source.url === 'https://www.nvidia.com/en-us/about-nvidia/careers/university-recruiting/') ||
+      (['hrt-inside-hrt', 'hrt-women-trading-technology'].includes(id) &&
+        source.url === 'https://www.hudsonrivertrading.com/student-opportunities/') ||
+      (id === 'citadel-conference-travel-grant' && source.url?.endsWith('/apply-for-the-conference-travel-grant-other/')) ||
+      (id === 'citadel-datathon-watch' && source.url === 'https://www.citadel.com/careers/programs-and-events/datathons/') ||
+      (id === 'bloomberg-nextgen-leadership-summit' && source.url?.includes('jobId=21511'))) {
+    return hold('Exact posting needed');
+  }
   // Preserve expired-cycle evidence from the previous landing pages while
   // the monitor switches to the intake forms. Never accept a landing-page CTA.
   if ((id === headstartId && source.url === 'https://www.headstartfellowship.com/fellowship') ||

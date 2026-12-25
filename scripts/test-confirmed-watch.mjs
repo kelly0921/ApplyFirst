@@ -16,6 +16,13 @@ const seed = execFileSync(process.execPath, ['scripts/export-d1-watch-seed.mjs']
   encoding: 'utf8', maxBuffer: 8_000_000,
 });
 db.exec(seed);
+const archived = 'code2040-fellows-program';
+assert.ok(!opportunities.some(o => o.id === archived));
+assert.equal(db.prepare('select enabled from official_sources where program_id=?').get(archived).enabled, 0);
+assert.equal(db.prepare('select discovery_queries_json from source_schedule_profiles where program_id=?').get(archived).discovery_queries_json, '[]');
+for (const id of [archived, 'bloomberg-nextgen-leadership-summit']) {
+  assert.ok(!db.prepare('select 1 from program_delivery_catalog where program_id=? and delivery_enabled=1').get(id));
+}
 const env = { DB: { batch: statements => statements.map(stmt => stmt.run()), prepare(sql) {
   const stmt = db.prepare(sql);
   let args = [];
