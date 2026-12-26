@@ -1867,6 +1867,7 @@ async function getProgramWatches(env, credential) {
   return {
     ok: true,
     emailStatus: { active: Boolean(subscription), sendTiming: subscription?.sendTiming || '',
+      opportunityEmailPaused: env.OPPORTUNITY_EMAIL_PAUSED === 'true',
       reminderIds: canRemind ? olderWatches.map(row => row.programId) : [],
       readyIds, focusIds, classConflicts, watchOnlyIds, waitingForForm },
     watches: (result.results || []).map(({ eligibilityKey, ...row }) => ({

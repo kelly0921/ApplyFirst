@@ -74,6 +74,9 @@ export function programNotice(program, email, watched, confirmed, evidence, atte
       ? 'You already recorded an application. Repeat opening alerts are suppressed.'
       : 'Your eligibility feedback excludes this opening.');
   }
+  if (email.opportunityEmailPaused && (watched || email.focusIds.includes(id))) {
+    return result('Delivery paused', 'Your subscription is active. Opportunity emails are temporarily paused.', 'settings');
+  }
   if (id === exploreId && watched) return result('Conditional Watch',
     'Only a verified US Summer 2027 opening for your confirmed year can trigger email.', 'settings');
   if (watched && liveOpening) return result('Watch email on',

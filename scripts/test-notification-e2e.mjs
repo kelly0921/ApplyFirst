@@ -2343,6 +2343,7 @@ test('release pause blocks manual, scheduled and setup emails while monitoring a
   const user=l.person('paused');
   await user.watch(true,second);
   await user.activate();
+  assert.equal((await user.status()).emailStatus.opportunityEmailPaused,true);
   l.run('update source_schedule_profiles set next_check_at=? where program_id=?',iso(-1),second);
   const tasks=[];
   await worker.scheduled({cron:'*/30 * * * *',scheduledTime:Date.now()},l.env,{waitUntil:p=>tasks.push(p)});

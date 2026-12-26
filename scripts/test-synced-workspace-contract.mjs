@@ -27,7 +27,7 @@ let workspaceState = null;
 const mainSource = await readFile(new URL('../src/main.jsx', import.meta.url), 'utf8');
 const betaAlertSource = mainSource.slice(
   mainSource.indexOf('function BetaAlertSystem('),
-  mainSource.indexOf('function WatchSetupReceipt('),
+  mainSource.indexOf('function watchSetupMatches('),
 );
 assert.match(
   mainSource,

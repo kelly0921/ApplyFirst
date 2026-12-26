@@ -1506,7 +1506,6 @@ a {
   line-height: 1.25;
 }
 
-.library-controls,
 .command-strip {
   display: grid;
   grid-template-columns: 1fr;
@@ -1517,12 +1516,6 @@ a {
   background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 8px 20px rgba(30, 45, 62, 0.04);
   padding: 9px 10px;
-}
-
-.library-controls {
-  grid-template-columns: minmax(340px, 0.3fr) minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
 }
 
 .first-session-guide {
@@ -1802,10 +1795,8 @@ a {
   line-height: 1.35;
 }
 
-.global-search,
 .alert-setup-panel,
 .verification-queue-panel,
-.filter-stack,
 .results-board,
 .detail-panel,
 .shortlist {
@@ -1816,7 +1807,6 @@ a {
 }
 
 .panel-heading span,
-.view-controls > span,
 .board-toolbar span {
   margin: 0;
   color: var(--brand-accent);
@@ -1826,28 +1816,6 @@ a {
   text-transform: uppercase;
 }
 
-.global-search {
-  display: grid;
-  align-content: center;
-  gap: 8px;
-  max-width: none;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  padding: 0;
-}
-
-.hero-search {
-  max-width: 760px;
-  margin-top: 10px;
-}
-
-.library-summary-copy .hero-search {
-  width: min(100%, 720px);
-  margin-top: 14px;
-}
-
-.global-search span,
 .select-control span {
   color: var(--quiet);
   font-size: 0.72rem;
@@ -1856,7 +1824,6 @@ a {
   text-transform: uppercase;
 }
 
-.global-search input,
 .select-control select,
 .verification-form-grid input,
 .verification-form-grid select,
@@ -1870,22 +1837,12 @@ a {
   padding: 9px 11px;
 }
 
-.hero-search input {
-  min-height: 48px;
-  border-color: #d7e0ea;
-  border-radius: 14px;
-  box-shadow: 0 10px 24px rgba(30, 45, 62, 0.06);
-  font-size: 1rem;
-  padding: 10px 16px;
-}
-
 .select-control select.needs-choice {
   border-color: rgba(15, 127, 150, 0.34);
   background: #fbfdff;
   color: var(--ink);
 }
 
-.global-search input:focus,
 .select-control select:focus,
 .verification-form-grid input:focus,
 .verification-form-grid select:focus,
@@ -4408,66 +4365,6 @@ a {
   font-weight: 900;
 }
 
-.view-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  align-items: stretch;
-  justify-content: flex-start;
-}
-
-.library-controls .filter-stack {
-  grid-template-columns: repeat(auto-fit, minmax(124px, 1fr));
-  gap: 8px;
-  align-items: end;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  padding: 0;
-}
-
-.library-controls .filter-stack .panel-heading {
-  display: none;
-}
-
-.library-controls .filter-stack .plain-button {
-  min-height: 44px;
-  white-space: nowrap;
-}
-
-.segmented-control {
-  display: inline-grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 3px;
-  width: 100%;
-  max-width: none;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #f8fafc;
-  padding: 3px;
-}
-
-.segmented-control button {
-  min-height: 32px;
-  min-width: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  padding: 6px 5px;
-  font-size: 0.72rem;
-  overflow-wrap: normal;
-  font-weight: 780;
-  white-space: nowrap;
-}
-
-.segmented-control button.active {
-  background: var(--green);
-  color: #ffffff;
-}
-
 .product-grid {
   display: grid;
   grid-template-columns: minmax(220px, 270px) minmax(480px, 1fr) minmax(370px, 0.72fr);
@@ -4517,7 +4414,6 @@ a {
   padding-right: 2px;
 }
 
-.filter-stack,
 .readiness-panel,
 .review-mode-control,
 .shortlist,
@@ -4688,10 +4584,11 @@ a {
   border-radius: 0;
   box-shadow: none;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .board-toolbar {
+  grid-column: 1 / -1;
   display: flex;
   justify-content: space-between;
   gap: 12px;
@@ -4742,7 +4639,7 @@ a {
 
 .result-view-switch {
   display: inline-grid;
-  grid-template-columns: repeat(3, minmax(0, auto));
+  grid-template-columns: repeat(4, minmax(0, auto));
   gap: 3px;
   align-items: center;
   border: 1px solid var(--line);
@@ -6595,17 +6492,6 @@ a {
     grid-template-columns: 1fr;
   }
 
-  .view-controls {
-    border-left: 0;
-    border-top: 1px solid var(--line);
-    padding-left: 0;
-    padding-top: 12px;
-  }
-
-  .library-controls .filter-stack {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
   .first-session-steps {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
@@ -6633,9 +6519,6 @@ a {
     grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
   }
 
-  .filter-stack {
-    align-content: start;
-  }
 }
 
 @media (min-width: 981px) and (max-width: 1280px) {
@@ -6645,19 +6528,6 @@ a {
 
   .first-session-guide {
     grid-template-columns: minmax(180px, 0.2fr) minmax(0, 1fr) auto;
-  }
-
-  .library-controls {
-    grid-template-columns: 1fr;
-  }
-
-  .view-controls {
-    border-top: 0;
-    padding-top: 0;
-  }
-
-  .library-controls .filter-stack {
-    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
   }
 
   .library-workspace {
@@ -6686,10 +6556,6 @@ a {
     max-width: 100%;
   }
 
-  .library-controls {
-    grid-template-columns: 1fr;
-  }
-
   .opportunity-detail-column {
     position: static;
     max-height: none;
@@ -6699,12 +6565,6 @@ a {
 
   .landing-copy h1 {
     max-width: 820px;
-  }
-
-  .library-controls .filter-stack {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    border-top: 1px solid var(--line);
-    padding-top: 10px;
   }
 
   .maintainer-status-grid,
@@ -7060,11 +6920,6 @@ a {
     line-height: 1.42;
   }
 
-  .hero-search input {
-    min-height: 44px;
-    font-size: 0.9rem;
-  }
-
   .recommendation-guide {
     grid-template-columns: 1fr;
     gap: 6px;
@@ -7108,10 +6963,6 @@ a {
 
   .library-stats dd {
     font-size: 0.68rem;
-  }
-
-  .library-controls .filter-stack {
-    grid-template-columns: 1fr;
   }
 
   .board-toolbar {
@@ -7257,10 +7108,6 @@ a {
     max-width: 100%;
   }
 
-  .segmented-control {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .waitlist-panel dl,
   .waitlist-form,
   .waitlist-saved {
@@ -7301,10 +7148,6 @@ a {
   .board-toolbar-actions {
     flex-wrap: wrap;
     gap: 6px;
-  }
-
-  .board-toolbar-actions > button {
-    width: 100%;
   }
 
   .result-view-switch {

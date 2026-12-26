@@ -124,6 +124,7 @@ const program = reviewed.find(p => p.id === id);
 assert.equal(programNotice(program, subscription, false).label, 'Watch required');
 assert.equal(programNotice(program, subscription, true, false).action, 'confirm');
 assert.equal(programNotice(program, subscription, true, true).label, 'Watch email on');
+assert.equal(programNotice(program, { ...subscription, opportunityEmailPaused: true }, true, true).label, 'Delivery paused');
 assert.equal(programNotice(program, null, true, true).label, 'Email unverified');
 assert.equal(programNotice(program, { ...subscription, readyIds: [] }, true, true).label, 'Monitoring only');
 assert.equal(programNotice(program, subscription, true, true, { relevance: 'not_eligible', relevanceSource: 'explicit' }).label, 'Opening alerts paused');
