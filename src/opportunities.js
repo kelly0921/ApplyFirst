@@ -1229,31 +1229,33 @@ export const opportunities = [
     category: 'Full-Time Alternative',
     classYears: ['All class years'],
     timing: 'Winter',
-    status: 'open',
-    confidence: 'high',
+    status: 'watching',
+    confidence: 'medium',
     funding: 'Unpaid training program',
     location: 'Remote',
-    url: 'https://jobs.lever.co/palantir/0ccbe620-a3ef-41d1-a5c4-68e56b3c91d0',
-    previousUrl: '',
-    openDate: 'Applications are open for the January 2027 cohort',
-    deadline: 'December 11, 2026',
+    url: 'https://www.palantir.com/american-tech-fellowship/',
+    actionLabel: 'Fellowship overview',
+    deliveryEnabled: false,
+    previousUrl: 'https://jobs.lever.co/palantir/0ccbe620-a3ef-41d1-a5c4-68e56b3c91d0',
+    openDate: 'Next cohort application window unconfirmed',
+    deadline: 'No current application deadline confirmed',
     tags: ['AI', 'AIP', 'Foundry', 'No degree required', 'Full-Time Alternative'],
     description:
       'Palantir American Tech Fellowship is a 12-week remote training fellowship for builders learning to deploy Palantir Foundry and AIP in enterprise, industrial, and national-infrastructure settings.',
     eligibilitySummary:
-      'Official posting requires at least 2 years of hands-on work experience, programming proficiency, and a technical background; no formal degree is required.',
+      'The January 2027 posting required at least 2 years of hands-on work experience, programming proficiency, and a technical background; no formal degree is required.',
     experienceSummary:
       'The 12-week cohort begins January 13, 2027. Fellows attend two live virtual evening sessions each week, spend about 10-15 hours weekly on instruction and project work, build AIP and Foundry deployment skills with Ontologize, and may interview for Palantir or partner-company roles.',
     detailBasis:
-      'The current Palantir Lever posting confirms that the January 2027 cohort is open through December 11, 2026 and documents the schedule, unpaid format, and experience requirements.',
+      'The January 2027 application deadline has passed. Future eligibility and dates are unconfirmed.',
     why:
       'A useful full-time alternative for builders who may not fit a traditional internship path but already have practical technical experience.',
     prep:
-      'Prepare project evidence across software, data, hardware, automation, robotics, or industrial systems and apply before December 11, 2026.',
+      'Prepare project evidence across software, data, hardware, automation, robotics, or industrial systems for a future application.',
     sourceNote:
-      'Official Palantir Lever posting says applications for the January 2027 cohort are open through December 11, 2026. The remote, unpaid fellowship begins January 13, runs 12 weeks, and requires 2+ years of hands-on technical work experience.',
-    lastChecked: '2026-10-26',
-    statusReviewedAt: '2026-10-26T16:20:00.000Z',
+      'The program page still links to the retired January 2027 application. A new cohort needs a separate posting.',
+    lastChecked: '2026-12-25',
+    statusReviewedAt: '2026-12-25T22:35:00.000Z',
   },
   {
     id: 'claude-corps-2027',
@@ -3728,14 +3730,14 @@ export const opportunities = [
     category: 'Discovery Program',
     classYears: ['Freshman', 'Sophomore'],
     timing: 'Winter',
-    status: 'open',
-    confidence: 'high',
+    status: 'watching',
+    confidence: 'medium',
     funding: 'Free virtual event',
     location: 'Virtual in the United States',
     url: 'https://careers.sig.com/jobs/11571?lang=en-us',
     previousUrl: '',
-    openDate: 'Applications are open for December 2026 and May 2027 virtual sessions',
-    deadline: 'No application deadline is listed',
+    openDate: '2027 application availability unconfirmed',
+    deadline: 'No current application deadline confirmed',
     tags: ['Quantitative trading', 'Software engineering', 'Freshmen', 'Sophomores', 'Virtual'],
     description:
       'Susquehanna\'s virtual discovery event gives first- and second-year college students an early look at quantitative trading and how math, technology, and rapid decision-making come together inside a trading firm.',
@@ -3744,13 +3746,13 @@ export const opportunities = [
     experienceSummary:
       'The event is offered virtually in December 2026 and May 2027 and is designed to help students build a relationship with Susquehanna before they are ready for internships or full-time roles.',
     detailBasis:
-      'The current official Susquehanna posting confirms the virtual format, two session windows, and first- and second-year eligibility.',
+      'The previously reviewed Susquehanna posting described the virtual format, two session windows, and first- and second-year eligibility.',
     why:
       'An unusually early, nationally accessible quant and technology discovery route for freshmen who are not yet ready for internship recruiting.',
     prep:
       'Submit a current resume and prepare questions about quantitative trading, technology, and future student pathways.',
     sourceNote:
-      'Official Susquehanna posting is live for December 2026 and May 2027 virtual sessions; no deadline is listed.',
+      'The careers site timed out. Confirm the correct discovery event and application window before applying.',
     lastChecked: '2026-11-16',
     statusReviewedAt: '2026-11-16T20:00:00.000Z',
   },
@@ -3761,14 +3763,14 @@ export const opportunities = [
     category: 'Discovery Program',
     classYears: ['Sophomore'],
     timing: 'Spring',
-    status: 'open',
-    confidence: 'high',
+    status: 'watching',
+    confidence: 'medium',
     funding: 'Not listed',
     location: 'Bala Cynwyd, PA',
     url: 'https://careers.sig.com/jobs/11191?lang=en-us',
     previousUrl: '',
-    openDate: 'Applications are open for the 2027 discovery program',
-    deadline: 'No application deadline is listed',
+    openDate: '2027 application availability unconfirmed',
+    deadline: 'No current application deadline confirmed',
     tags: ['Growth equity', 'Venture capital', 'Technology investing', 'Sophomores', 'Startups'],
     description:
       'Susquehanna Growth Equity Discovery Program introduces sophomores to technology-focused growth investing, value creation, the firm\'s investment approach, and preparation for future growth-equity interviews.',
@@ -3777,13 +3779,13 @@ export const opportunities = [
     experienceSummary:
       'Students learn from investing and value-creation teams, explore Susquehanna Growth Equity\'s entrepreneurial environment, and receive an early look at its internship program.',
     detailBasis:
-      'The current official Susquehanna posting confirms the 2027 program, target graduation window, and technology-investing focus.',
+      'The previously reviewed Susquehanna posting described the 2027 program, target graduation window, and technology-investing focus.',
     why:
       'A direct sophomore pathway into startup and growth-equity work that complements ApplyFirst\'s founder and venture coverage.',
     prep:
       'Prepare a resume, one technology company you find compelling, and a concise explanation of why growth equity interests you.',
     sourceNote:
-      'Official Susquehanna posting is live for the 2027 program and says attendance next steps will be shared toward the end of 2026.',
+      'The careers site timed out. Confirm the correct discovery event and application window before applying.',
     lastChecked: '2026-11-16',
     statusReviewedAt: '2026-11-16T20:00:00.000Z',
   },
@@ -3794,14 +3796,14 @@ export const opportunities = [
     category: 'Discovery Program',
     classYears: ['Sophomore'],
     timing: 'Spring',
-    status: 'open',
-    confidence: 'high',
+    status: 'watching',
+    confidence: 'medium',
     funding: 'Not listed',
     location: 'New York, NY',
     url: 'https://careers.sig.com/machine-learning-engineering/jobs/11259?lang=en-us',
     previousUrl: '',
-    openDate: 'Applications are open for the Spring 2027 discovery program',
-    deadline: 'No application deadline is listed',
+    openDate: '2027 application availability unconfirmed',
+    deadline: 'No current application deadline confirmed',
     tags: ['Capital markets', 'Equity research', 'Finance', 'Quantitative analysis', 'Sophomores'],
     description:
       'Susquehanna\'s Capital Markets Discovery Program introduces sophomores to sell-side research, derivatives sales, and ETF sales through panels, employee conversations, and interactive market games.',
@@ -3810,13 +3812,13 @@ export const opportunities = [
     experienceSummary:
       'The Spring 2027 New York program offers an early view of investment-finance careers and Susquehanna\'s analytical, collaborative culture.',
     detailBasis:
-      'The current official Susquehanna posting confirms the Spring 2027 program, New York location, eligible graduation window, and target majors.',
+      'The previously reviewed Susquehanna posting described the Spring 2027 program, New York location, eligible graduation window, and target majors.',
     why:
       'A nationally relevant sophomore finance discovery program with room for technical and quantitative students.',
     prep:
       'Submit a resume and prepare examples of market curiosity, analytical thinking, and interest in research or sales pathways.',
     sourceNote:
-      'Official Susquehanna posting is live for Spring 2027; no application deadline is listed.',
+      'The careers site timed out. Confirm the correct discovery event and application window before applying.',
     lastChecked: '2026-11-16',
     statusReviewedAt: '2026-11-16T20:00:00.000Z',
   },
@@ -3827,14 +3829,14 @@ export const opportunities = [
     category: 'Discovery Program',
     classYears: ['Sophomore'],
     timing: 'Rolling',
-    status: 'open',
-    confidence: 'high',
+    status: 'watching',
+    confidence: 'medium',
     funding: 'Not listed',
     location: 'New York City',
     url: 'https://careers.sig.com/jobs/11148',
     previousUrl: '',
-    openDate: 'Check the 2027 discovery program posting for availability',
-    deadline: 'No application deadline confirmed',
+    openDate: '2027 application availability unconfirmed',
+    deadline: 'No current application deadline confirmed',
     tags: ['Quantitative trading', 'Strategy development', 'Software engineering', 'C++'],
     description:
       'Susquehanna’s multi-day Quantitative Trading and Quantitative Strategy Development Discovery Program introduces students to quantitative development, trading, signal creation, low-latency execution, and the C++ systems behind systematic markets. The invitation-only event includes interactive sessions, assessment-based challenges, and interviews connected to Summer 2028 internship opportunities.',
@@ -3849,7 +3851,7 @@ export const opportunities = [
     prep:
       'Prepare a resume and examples of probability, markets, programming and quantitative problem solving.',
     sourceNote:
-      'Check the current Susquehanna application for availability and submission instructions.',
+      'The careers site timed out. Confirm the correct discovery event and application window before applying.',
     lastChecked: '2026-11-16',
     statusReviewedAt: '2026-11-16T20:00:00.000Z',
   },
@@ -3860,14 +3862,14 @@ export const opportunities = [
     category: 'Discovery Program',
     classYears: ['Sophomore'],
     timing: 'Rolling',
-    status: 'open',
-    confidence: 'high',
+    status: 'watching',
+    confidence: 'medium',
     funding: 'Not listed',
     location: 'Bala Cynwyd, PA',
     url: 'https://careers.sig.com/predictions/jobs/11491?lang=en-us',
     previousUrl: '',
-    openDate: 'Check the 2027 discovery program posting for availability',
-    deadline: 'No application deadline confirmed',
+    openDate: '2027 application availability unconfirmed',
+    deadline: 'No current application deadline confirmed',
     tags: ['C++', 'Software engineering', 'Low-latency systems', 'Trading infrastructure'],
     description:
       'Susquehanna’s multi-day Trading System Engineer Discovery Program shows students how C++ engineers build low-latency trading systems and complex strategies. Participants join interactive technical sessions, assessment-based challenges, and interviews that can lead toward Summer 2028 internship opportunities.',
@@ -3882,7 +3884,7 @@ export const opportunities = [
     prep:
       'Prepare a resume and examples of C++ fundamentals, systems thinking and technical problem solving.',
     sourceNote:
-      'Check the current Susquehanna application for availability and submission instructions.',
+      'The careers site timed out. Confirm the correct discovery event and application window before applying.',
     lastChecked: '2026-11-16',
     statusReviewedAt: '2026-11-16T20:00:00.000Z',
   },
@@ -4638,14 +4640,14 @@ export const opportunities = [
     category: 'Fellowship',
     classYears: ['Sophomore', 'Junior'],
     timing: 'Summer',
-    status: 'open',
-    confidence: 'high',
+    status: 'watching',
+    confidence: 'medium',
     funding: 'Paid full-time fellowship',
     location: 'Chicago, IL',
     url: 'https://cmegroup.wd1.myworkdayjobs.com/en-US/cme_careers/job/Software-Engineering-Fellowship---Summer-2027_34824',
     previousUrl: '',
-    openDate: 'Applications are open for Summer 2027',
-    deadline: 'No application deadline is listed',
+    openDate: 'Summer 2027 application availability unconfirmed',
+    deadline: 'No current application deadline confirmed',
     tags: ['Software Engineering', 'FinTech', 'Mentorship', 'Sophomores', 'Juniors', 'First internship'],
     description:
       'CME Group’s Software Engineering Fellowship is a paid, full-time program that combines hands-on engineering work with technical learning, career development, and mentorship. Fellows explore software-design fundamentals, work alongside professional mentors, attend technical talks, and learn how engineering teams build technology for global financial markets.',
@@ -4654,13 +4656,13 @@ export const opportunities = [
     experienceSummary:
       'A 10-12 week, full-time summer fellowship in Chicago with engineering work, mentorship, technical enrichment, interview preparation, and a cohort of early-career students.',
     detailBasis:
-      'Current official CME Group Workday application for Summer 2027, reviewed November 2, 2026.',
+      'CME Group Workday listing for Summer 2027, reviewed November 2, 2026.',
     why:
       'A strong underclassman pathway for students seeking their first substantive software engineering experience rather than another general internship listing.',
     prep:
       'Prepare a current resume and examples from coursework, projects, or technical clubs that demonstrate programming fundamentals, curiosity, and readiness to learn with a mentor.',
     sourceNote:
-      'The official application confirms the paid 10-12 week format, rising-sophomore and rising-junior focus, first-internship orientation, mentorship, and technical development. No deadline is currently listed.',
+      'The Summer 2027 listing could not be read reliably. Check the Chicago posting for current availability.',
     lastChecked: '2026-11-02',
     statusReviewedAt: '2026-11-02T13:58:25.312Z',
   },

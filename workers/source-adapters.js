@@ -147,6 +147,100 @@ export function structuredPostingEvidence(sourceText, referenceDate, source) {
   };
 }
 
+// Narrow readers for postings that sometimes return an empty app shell or
+// redirect to a job directory. Never combine results from different jobs.
+const sigPrograms = new Map([
+  ['sig-first-year-quant-discovery-2027', ['11571', /first.year college students/i, /virtual/i]],
+  ['sig-growth-equity-discovery-2027', ['11191', /growth equity/i, /Bala Cynwyd/i]],
+  ['sig-capital-markets-discovery-2027', ['11259', /capital markets/i, /New York/i]],
+  ['sig-quant-trading-strategy-discovery-2027', ['11148', /quantitative trading.*strategy/i, /New York/i]],
+  ['sig-trading-system-engineer-discovery-2027', ['11491', /trading system engineer/i, /Bala Cynwyd/i]],
+]);
+const cmePath = '/job/Software-Engineering-Fellowship---Summer-2027_34824';
+const cmeOrigin = 'https://cmegroup.wd1.myworkdayjobs.com';
+const retiredLeverId = '0ccbe620-a3ef-41d1-a5c4-68e56b3c91d0';
+
+export function postingReader(source) {
+  const sig = sigPrograms.get(source.program_id);
+  const url = parseHttpUrl(source.url);
+  if (sig && url?.origin === 'https://careers.sig.com' && url.pathname.endsWith('/jobs/' + sig[0])) {
+    const [id, title, location] = sig;
+    // Rotate on a scheduled retry only. Keep the same job and origin.
+    const canonical = url.origin + '/jobs/' + id;
+    const alternate = canonical + (url.href === canonical + '?lang=en-us' ? '' : '?lang=en-us');
+    return { kind:'sig', endpoint:source.failure_count % 2 ? alternate : url.href, id, title, location };
+  }
+  if (source.program_id === 'cme-software-engineering-fellowship-2027' &&
+      source.url === cmeOrigin + '/en-US/cme_careers' + cmePath) {
+    if (source.last_http_status === 200 && source.last_error_message &&
+        !/access challenge|Workday data/i.test(source.last_error_message)) {
+      return { kind:'workday', endpoint:cmeOrigin + '/wday/cxs/cmegroup/cme_careers' + cmePath };
+    }
+    return { kind:'cme', endpoint:source.url };
+  }
+  if (source.program_id === 'palantir-american-tech-fellowship' &&
+      source.url === 'https://www.palantir.com/american-tech-fellowship/') {
+    return { kind:'palantir', endpoint:source.url };
+  }
+  return null;
+}
+
+export function readPosting(reader, raw, finalUrl, now = new Date()) {
+  const fail = () => {
+    const label = reader.kind === 'workday' ? 'Workday data' : 'Official response';
+    throw new Error(label + ' did not confirm the expected posting. Review the source.');
+  };
+  const url = new URL(finalUrl || reader.endpoint);
+  if (url.origin !== new URL(reader.endpoint).origin) fail();
+  const matchesPath = (value, path) => {
+    const linked = new URL(value, url);
+    return linked.origin === url.origin && linked.pathname.endsWith(path);
+  };
+  if (reader.kind === 'palantir') {
+    if (url.pathname !== '/american-tech-fellowship/' || !/American Tech Fellowship/i.test(raw)) fail();
+    const ids = new Set(Array.from(raw.matchAll(/https:\/\/jobs\.lever\.co\/palantir\/([\da-f-]{36})/gi), m=>m[1]));
+    ids.delete(retiredLeverId);
+    return { text: ids.size ? 'Review Palantir posting links: ' + [...ids].map(id=>'https://jobs.lever.co/palantir/'+id).join(' ')
+      : 'Palantir American Tech Fellowship overview. No new posting verified.' };
+  }
+  if (reader.kind === 'workday') {
+    let job;
+    try { job = JSON.parse(raw)?.jobPostingInfo; } catch { fail(); }
+    if (url.pathname !== new URL(reader.endpoint).pathname || String(job?.jobReqId) !== '34824' ||
+        !/^Software Engineering Fellowship\s*[-–]\s*Summer 2027$/i.test(job.title) ||
+        !/Chicago/i.test(job.location) || !stripHtml(job.jobDescription) || job.posted === false ||
+        (job.externalUrl && !matchesPath(job.externalUrl,cmePath))) fail();
+    const expiry = typeof job.endDate === 'string' ? parseDate(job.endDate) : null;
+    const text = [job.title, job.location, stripHtml(job.jobDescription)].join(' ');
+    return { text: expiry && expiry <= now ? 'Structured listing expired. ' + text : text,
+      listingExpiration:expiry?.toISOString() || '' };
+  }
+  const sig = reader.kind === 'sig';
+  if (sig ? !url.pathname.endsWith('/jobs/' + reader.id) : !url.pathname.endsWith(cmePath)) fail();
+  const jobs = extractJsonLdObjects(raw).filter(j=>normalizeTypes(j['@type']).includes('jobposting'));
+  // The virtual event has also shipped as HTML without a JobPosting block.
+  // Restrict evidence to the posting itself, excluding navigation and related jobs.
+  if (!jobs.length && sig && reader.id === '11571') {
+    const title = stripHtml(raw.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]);
+    const description = stripHtml(raw.match(/<([a-z]+)\b[^>]*\bitemprop=["']description["'][^>]*>([\s\S]*?)<\/\1>/i)?.[2]);
+    if (!reader.title.test(title) || !/discovery/i.test(title) || !reader.location.test(title) ||
+        !/Bala Cynwyd/i.test(title) || !/May\s+2027/i.test(description)) fail();
+    return { text:title + ' ' + description };
+  }
+  if (jobs.length !== 1) fail();
+  const [job] = jobs;
+  if (!stripHtml(job.description)) fail();
+  if (sig) {
+    if (!/discovery/i.test(job.title) || !reader.title.test(job.title) ||
+        !reader.location.test(job.title + ' ' + formatJsonLdLocation(job.jobLocation)) ||
+        (job.url && !matchesPath(job.url,'/jobs/' + reader.id))) fail();
+  } else if (!/^Software Engineering Fellowship\s*[-–]\s*Summer 2027$/i.test(job.title) ||
+      !/Chicago/i.test(formatJsonLdLocation(job.jobLocation)) ||
+      (job.url && !matchesPath(job.url,cmePath))) fail();
+  const expiry = typeof job.validThrough === 'string' ? parseDate(job.validThrough) : null;
+  return { text:formatJsonLdJobPosting(job, expiry && expiry <= now), listingExpiration:expiry?.toISOString() || '' };
+}
+
 export function extractFramerSearchIndexUrl(sourceText) {
   const metaTag = String(sourceText || '').match(
     /<meta\b[^>]*\bname=["']framer-search-index["'][^>]*>/i,

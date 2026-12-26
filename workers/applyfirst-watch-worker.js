@@ -45,6 +45,8 @@ import {
 } from './proactive-delivery.js';
 import {
   buildStructuredSourceRequest,
+  postingReader,
+  readPosting,
   buildUnpublishedPostingText,
   extractFramerSearchIndexUrl,
   structuredPostingEvidence,
@@ -10478,6 +10480,23 @@ async function readTextWithLimit(response, maxBytes) {
 }
 
 async function fetchOfficialSourceDocument(source, env) {
+  const reader = postingReader(source);
+  if (reader) {
+    const response = await fetchWithSourceTimeout(reader.endpoint, env,
+      reader.kind === 'workday' ? 'application/json' : 'text/html');
+    if (!response.ok) throw sourceHttpError(response);
+    const rawText = await readTextWithLimit(response, MAX_SOURCE_BYTES);
+    const problem = !rawText.trim() ? 'Official source returned an empty page.'
+      : /<title[^>]*>\s*(?:just a moment|access denied|verify you are human|attention required)/i.test(rawText)
+        ? 'Official source returned an access challenge.' : '';
+    try {
+      if (problem) throw new Error(problem);
+      const evidence = readPosting(reader, rawText, response.url);
+      return { httpStatus:response.status, rawText, normalizedText:evidence.text, listingExpiration:evidence.listingExpiration };
+    } catch (error) {
+      throw Object.assign(error, { httpStatus:response.status });
+    }
+  }
   const article = admissionsEndpoint(source);
   if (article) {
     const response = await fetchWithSourceTimeout(article, env, 'application/json', 'manual');
@@ -10715,6 +10734,11 @@ function classifySourceText(sourceText, source, referenceDate = new Date(), veri
   const id = source.program_id;
   const page = sourceText.trim().replace(/\s+/g, ' ');
   const hold = reason => buildAnalysis(reason, 'watching', 'medium', 'Monitor Only', '', source, page, '');
+  if (postingReader(source)?.kind === 'palantir') {
+    return page.startsWith('Review Palantir posting links:')
+      ? buildAnalysis('Verify replacement posting', 'verifyManually', 'needsReview', 'Manual Review', '', source, page, '')
+      : hold('Fellowship overview only');
+  }
   if (page.startsWith('Multiple matching job listings.')) return hold('Exact posting needed');
   if (page.startsWith('Structured listing expired.')) return hold('Listing expired');
   if (isListingTiming(source.curated_deadline, id)) {

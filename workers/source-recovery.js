@@ -37,7 +37,12 @@ export function recoverySchedule(source, message, status, checkedAt, retryAfter)
   const policy = recoveryPolicy(status, message, count, source.has_watch || source.active_watch_count > 0);
   if (!policy) return null;
   const next = Math.max(Date.parse(checkedAt) + policy.hours * hour, retryAfter || 0);
-  const retryNotBefore = status === 429 ? next : retryAfter;
+  // A transport outage on the shared careers host should not consume a
+  // timeout for every SIG program. Leave each deferred job's evidence intact.
+  const hostOutage = count >= 3 && /^https:\/\/careers\.sig\.com\//.test(source.url) &&
+    !status && policy.kind === 'temporary';
+  const retryNotBefore = status === 429 ? next : hostOutage
+    ? Math.max(retryAfter || 0, Date.parse(checkedAt) + 2 * hour) : retryAfter;
   return {
     ...policy, nextCheckAt: new Date(next).toISOString(),
     retryNotBefore: retryNotBefore ? new Date(retryNotBefore).toISOString() : null,

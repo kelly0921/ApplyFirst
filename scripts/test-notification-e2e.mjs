@@ -291,6 +291,57 @@ test('source recovery retries transient failures on cron, escalates and restores
   assert.equal(w.mail.length,0);
 });
 
+test('CME switches from an empty Workday shell to one same-requisition request and respects rate limits', async t => {
+  const w = sourceRecoveryLab(t);
+  const id = 'cme-software-engineering-fellowship-2027';
+  const check = () => w.check({programIds:[id]});
+  w.run('update official_sources set enabled=1 where program_id=?',id);
+  w.reply(()=>new Response('<html><body></body></html>'));
+  await check();
+  assert.match(w.requests[0],/en-US\/cme_careers/);
+  w.reply(()=>new Response('',{status:429,headers:{'retry-after':'172800'}}));
+  await check();
+  assert.match(w.requests[1],/wday\/cxs\/cmegroup\/cme_careers\/job\/.*_34824$/);
+  assert.equal((await check()).checked,0);
+  assert.equal(w.requests.length,2);
+  w.advance(49);
+  w.reply(()=>new Response('<html></html>'));
+  await check();
+  const jobPostingInfo = {jobReqId:'34824', location:'Chicago - 20 S. Wacker', title:'Software Engineering Fellowship - Summer 2027',
+    jobDescription:'<p>Applications are closed.</p>',endDate:'2027-08-01'};
+  w.reply(()=>Response.json({jobPostingInfo}));
+  const result = await check();
+  assert.equal(result.checks[0].result,'Registration closed');
+  assert.equal(result.alertCandidates,0);
+  assert.equal(w.requests.length,4);
+  assert.equal(w.mail.length,0);
+});
+
+test('SIG transport outage defers sibling jobs without copying errors and resumes on exact evidence',async t=>{
+  const w=sourceRecoveryLab(t);
+  const ids=['sig-growth-equity-discovery-2027','sig-capital-markets-discovery-2027'];
+  w.run('update official_sources set enabled=1,failure_count=2 where program_id in (?,?)',...ids);
+  w.reply(()=>{throw Error('Official source fetch timed out.');});
+  const result=await w.check({programIds:ids});
+  assert.equal(result.checked,1);
+  assert.equal(result.deferred.length,1);
+  const sibling=result.deferred[0].programId;
+  assert.equal(w.one('select failure_count from official_sources where program_id=?',sibling).failure_count,2);
+  assert.equal((await w.check({programIds:ids})).checked,0);
+  w.advance(2);
+  const id=result.checks[0].programId;
+  const growth=id===ids[0];
+  const post={'@type':'JobPosting',title:'Discovery Program: '+(growth?'Growth Equity':'Capital Markets'),
+    jobLocation:{address:{addressLocality:growth?'Bala Cynwyd':'New York'}},description:'Applications are closed.'};
+  w.reply(()=>new Response('<script type="application/ld+json">'+JSON.stringify(post)+'</script>Apply now for other jobs'));
+  const retry=await w.check({programIds:[id]});
+  assert.equal(retry.checks[0].result,'Registration closed');
+  assert.equal(w.requests.length,2);
+  assert.notEqual(w.requests[0],w.requests[1]);
+  assert.equal(w.one('select failure_count from official_sources where program_id=?',id).failure_count,0);
+  assert.equal(w.mail.length,0);
+});
+
 test('source recovery shares host cooldowns and honors Retry-After even for forced checks',async t=>{
   const w=sourceRecoveryLab(t);
   w.publish('watching',{id:second});

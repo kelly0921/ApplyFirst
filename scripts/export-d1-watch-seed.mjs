@@ -694,7 +694,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('official_program_page', 'site:palantir.com "American Tech Fellowship" "2027 cohorts"', 'Confirm Palantir announcements when the next cohort opens.'),
       ],
       scheduleNote:
-        'The January 2027 cohort is open through December 11, 2026. Monitor the direct Lever posting daily through the deadline and keep discovery active in case the posting URL changes for a later cohort.',
+        'Watch the official overview for a new intake. The January 2027 Lever URL is retired. Require review before enabling delivery.',
     },
   ],
   [
@@ -2012,7 +2012,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('next_cycle_application', 'site:cmegroup.wd1.myworkdayjobs.com "Software Engineering Fellowship" "Summer 2028"', 'Find the next fellowship cycle after the current posting closes.'),
       ],
       scheduleNote:
-        'The Summer 2027 application is open without a listed deadline. Check the official Workday posting daily while open and search for a replacement requisition next fall.',
+        'Check Chicago requisition 34824 for Summer 2027. An empty Workday response cannot confirm availability.',
     },
   ],
   [
@@ -2172,7 +2172,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('replacement_posting', 'site:careers.sig.com "High School + First Year College Students"', 'Find a replacement posting if the current URL moves.'),
       ],
       scheduleNote:
-        'The official application is live for December 2026 and May 2027 sessions without a listed deadline. Check daily while open.',
+        'Check job 11571 for the May 2027 virtual session. Confirm availability before sending.',
     },
   ],
   [
@@ -2192,7 +2192,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('replacement_posting', 'site:careers.sig.com "Discovery Program: Growth Equity"', 'Find a replacement posting if the URL moves.'),
       ],
       scheduleNote:
-        'The 2027 application is live without a listed deadline. Monitor daily and require an explicit closing signal before returning to annual discovery.',
+        'Confirm 2027 availability on job 11191 in Bala Cynwyd. A listing expiration cannot establish an application deadline.',
     },
   ],
   [
@@ -2212,7 +2212,7 @@ function createVerifiedScheduleOverrides() {
         createDiscoveryQuery('replacement_posting', 'site:careers.sig.com "Capital Markets" "Discovery Program" New York', 'Find a replacement posting if the URL moves.'),
       ],
       scheduleNote:
-        'The Spring 2027 application is live without a listed deadline. Monitor daily and require an explicit closing signal before returning to annual discovery.',
+        'Confirm Spring 2027 availability on job 11259 in New York. A listing expiration cannot establish an application deadline.',
     },
   ],
   [
