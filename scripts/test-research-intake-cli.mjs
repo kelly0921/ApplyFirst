@@ -21,8 +21,7 @@ test('--summary agrees with the full preview and stays offline', () => {
     assert.equal(summary.newProposals, full.firstPass.newProposals);
     assert.equal(summary.replayNewProposals, full.replay.newProposals);
     assert.equal(summary.liveWrites, 0);
-    // Controlled recovery canary: offline previews must emit zero student events.
-    assert.equal(summary.studentEvents, 1);
+    assert.equal(summary.studentEvents, 0);
     assert.equal(summary.sourceVerificationPerformed, false);
   }
 });
