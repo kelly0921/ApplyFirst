@@ -54,7 +54,7 @@ Cloud sessions can continue after the laptop closes. They consume plan usage and
 
 Assign one writer to each task branch. The other agent reviews the same PR and current commit; the writer resolves supported findings. A PR is the handoff, so copying full chats between providers is unnecessary. The procedure files are concise working instructions, not installed agent plugins.
 
-The `Agent checks` GitHub workflow runs baseline checks on pull requests. It has read-only repository permissions, pinned actions, no injected secrets and no deploy step. It does not start either model or enforce branch protection. Inspect GitHub settings separately before treating a passing check as a required merge gate.
+The `Agent checks` GitHub workflow runs baseline checks and the isolated browser smoke test on pull requests. It uses the hosted runner's Chrome/Chromium when available, otherwise the pinned Playwright browser download. It has read-only repository permissions, pinned actions, no injected secrets and no deploy step. It does not start either model or enforce branch protection. Inspect GitHub settings separately before treating a passing check as a required merge gate.
 
 After the first Claude session succeeds, configure a single cloud scheduled task for a narrowly bounded ApplyFirst check or research handoff. Preserve existing schedules until their replacement has been observed working. Do not enable overlapping publication or intake controllers. Record the schedule, timezone, enabled connectors, usage ceiling where supported, last successful run and how to disable it. A Markdown checklist alone does not enforce runtime budgets or permissions. See [official scheduled tasks](https://code.claude.com/docs/en/routines).
 

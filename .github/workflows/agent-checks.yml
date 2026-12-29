@@ -25,3 +25,14 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run agent:check
+      - run: npm run agent:tools:install
+      - name: Browser smoke
+        shell: bash
+        run: |
+          browser_path="$(command -v google-chrome || command -v chromium || true)"
+          if [ -n "$browser_path" ]; then
+            APPLYFIRST_CHROMIUM_PATH="$browser_path" npm run agent:browser:test
+          else
+            npm run agent:browser:install
+            npm run agent:browser:test
+          fi
