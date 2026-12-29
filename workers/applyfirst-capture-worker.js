@@ -1,3 +1,5 @@
+import { PUBLIC_WAITLIST_CONSENT_TEXT } from '../src/waitlist-consent.js';
+
 const DEFAULT_CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
@@ -21,8 +23,6 @@ const PUBLIC_WAITLIST_INTERESTS = new Set([
   'Access & Prep',
   'Not sure yet',
 ]);
-const PUBLIC_WAITLIST_CONSENT_TEXT =
-  'By joining, you agree to receive ApplyFirst beta access and opportunity updates by email. Unsubscribe anytime.';
 const WAITLIST_CONFIRMATION_TTL_MS = 48 * 60 * 60 * 1000;
 const BETA_ALERT_SOURCE_PREFIX = 'applyfirst-beta-email-alert';
 
@@ -51,7 +51,7 @@ export default {
 
       if (request.method === 'GET' && url.pathname === '/waitlist/confirm') {
         const confirmation = await confirmWaitlistEmail(env, url.searchParams.get('token'));
-        return waitlistConfirmationRedirect(env, confirmation.state);
+        return waitlistConfirmationRedirect(env, confirmation);
       }
 
       if (request.method === 'POST' && url.pathname === '/workspace/verify-recovery' && url.hostname === 'capture.internal') {
@@ -63,6 +63,7 @@ export default {
       if (request.method === 'POST' && url.pathname === '/waitlist') {
         const payload = await readJson(request);
         await verifyTurnstile(request, env, payload.turnstileToken, 'waitlist');
+        if (payload.resend) return await resendConfirmation(request, env, payload.resend);
         const confirmationRequired = shouldRequireWaitlistEmailConfirmation(env, payload);
         if (confirmationRequired) {
           assertWaitlistConfirmationConfigured(env);
@@ -79,6 +80,7 @@ export default {
             ok: true,
             id: row.id,
             confirmationRequired: true,
+            ...await confirmationMetadata(confirmation.tokenHash),
           });
         }
 
@@ -263,7 +265,7 @@ export async function saveWaitlistRequest(env, payload, confirmation = null) {
   }
 
   if (row.source === 'applyfirst-waitlist' && (!row.firstName || !row.lastName)) {
-    const error = new Error('First and last name are required for waitlist requests.');
+    const error = new Error('First and last names are required for waitlist requests.');
     error.status = 400;
     throw error;
   }
@@ -394,6 +396,52 @@ async function markWaitlistConfirmationSent(env, waitlistRequestId) {
     .run();
 }
 
+// The redirect carries only a display correlation value. The resend key stays
+// in the requesting browser and cannot be used to confirm an email.
+async function confirmationMetadata(hash) {
+  return {
+    confirmationRef: await sha256Hex('waitlist-display:' + hash),
+    resendKey: await sha256Hex('waitlist-resend:' + hash),
+  };
+}
+
+async function resendConfirmation(request, env, { id, key }) {
+  if (env.ENABLE_WAITLIST_EMAIL_CONFIRMATION !== 'true' || !Number.isSafeInteger(id) ||
+      typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) {
+    return jsonResponse(request, env, { ok: false }, 400);
+  }
+  assertWaitlistConfirmationConfigured(env);
+  const row = await env.DB.prepare(
+    `SELECT id, first_name AS firstName, email, email_confirmation_token_hash AS hash,
+            email_confirmation_expires_at AS expires, email_confirmation_sent_at AS sent
+     FROM waitlist_requests WHERE id = ? AND source = 'applyfirst-waitlist'
+       AND email_confirmation_required = 1 AND email_confirmed_at IS NULL`,
+  ).bind(id).first();
+  if (!row || (await confirmationMetadata(row.hash)).resendKey !== key) {
+    return jsonResponse(request, env, { ok: false }, 409);
+  }
+  if (Date.parse(row.sent) > Date.now() - 60000) {
+    return jsonResponse(request, env, { ok: false }, 429);
+  }
+  const next = await createWaitlistConfirmation();
+  const rotate = (hash, expires, sent, previous) => env.DB.prepare(
+    `UPDATE waitlist_requests SET email_confirmation_token_hash = ?,
+       email_confirmation_expires_at = ?, email_confirmation_sent_at = ?
+     WHERE id = ? AND email_confirmation_token_hash = ? AND email_confirmed_at IS NULL`,
+  ).bind(hash, expires, sent, id, previous).run();
+  const changed = await rotate(next.tokenHash, next.expiresAt, new Date().toISOString(), row.hash);
+  if (!changed.meta.changes) return jsonResponse(request, env, { ok: false }, 409);
+  try {
+    await sendWaitlistConfirmationEmail(env, request, row, next.token);
+  } catch (error) {
+    await rotate(row.hash, row.expires, row.sent, next.tokenHash);
+    throw error;
+  }
+  return jsonResponse(request, env, {
+    ok: true, id, confirmationRequired: true, ...await confirmationMetadata(next.tokenHash),
+  });
+}
+
 async function confirmWaitlistEmail(env, tokenValue) {
   assertDatabase(env);
   const token = cleanString(tokenValue, 160);
@@ -433,12 +481,13 @@ async function confirmWaitlistEmail(env, tokenValue) {
     return { state: 'invalid' };
   }
 
+  const ref = (await confirmationMetadata(tokenHash)).confirmationRef;
   if (row.emailConfirmedAt) {
-    return { state: 'confirmed' };
+    return { state: 'confirmed', ref };
   }
 
   if (!row.emailConfirmationExpiresAt || Date.parse(row.emailConfirmationExpiresAt) <= Date.now()) {
-    return { state: 'expired' };
+    return { state: 'expired', ref };
   }
 
   const confirmedAt = new Date().toISOString();
@@ -467,12 +516,19 @@ async function confirmWaitlistEmail(env, tokenValue) {
     console.log(JSON.stringify({ event: 'waitlist_email_confirmed', waitlistRequestId: row.id }));
   }
 
-  return { state: 'confirmed' };
+  if (!result.meta?.changes) {
+    const confirmed = await env.DB.prepare(
+      'SELECT id FROM waitlist_requests WHERE id = ? AND email_confirmation_token_hash = ? AND email_confirmed_at IS NOT NULL',
+    ).bind(row.id, tokenHash).first();
+    if (!confirmed) return { state: 'invalid' };
+  }
+  return { state: 'confirmed', ref };
 }
 
-function waitlistConfirmationRedirect(env, state) {
+function waitlistConfirmationRedirect(env, { state, ref }) {
   const target = getPublicAppUrl(env);
   target.searchParams.set('waitlist', state);
+  if (ref) target.searchParams.set('waitlistRef', ref);
   target.hash = 'waitlist';
 
   return new Response(null, {
@@ -672,7 +728,7 @@ async function sendOwnerWaitlistNotification(env, row) {
       </div>
       <h2 style="margin: 0 0 4px; font-size: 22px; line-height: 1.25;">New ApplyFirst signup</h2>
       <p style="margin: 0 0 18px; color: #52645d;">${isBetaAlertOptIn
-        ? 'A student enabled opening alerts from My Focus.'
+        ? 'A student enabled opening alerts from Alerts.'
         : 'A student submitted interest through the beta capture flow.'}</p>
       <table style="border-collapse: collapse; width: 100%; max-width: 640px; border-top: 1px solid #dce8e4;">
         ${emailRow('Name', studentName || 'Not provided')}
@@ -736,7 +792,7 @@ function getSignupType(row) {
   }
 
   if (source.includes('focus') || source.includes('contact')) {
-    return 'My Focus Contact';
+    return 'Alerts Contact';
   }
 
   return 'Waitlist Request';

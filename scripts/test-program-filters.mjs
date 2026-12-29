@@ -30,6 +30,14 @@ test('advanced criteria combine and reset without mutating the catalog or the dr
   }
 });
 
+test('mobile filter drafts combine year and status with the same criteria as desktop', () => {
+  const filters = { ...defaultFilters, classYear: 'Sophomore', status: 'open', category: 'Fellowship' };
+  const results = opportunities.filter(item => matchesAdvanced(item, filters));
+  assert.deepEqual(results, opportunities.filter(item =>
+    matchesYear(item, 'Sophomore') && item.status === 'open' && item.category === 'Fellowship'));
+  assert.ok(opportunities.filter(item => matchesAdvanced(item, { ...filters, status: 'all' })).length > results.length);
+});
+
 test('confirmation is only applied in internal review', () => {
   const item = opportunities[0];
   const filters = { ...defaultFilters, verification: 'different' };

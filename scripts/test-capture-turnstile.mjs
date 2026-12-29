@@ -251,7 +251,7 @@ async function run() {
   globalThis.fetch = async () => {
     verificationCount += 1;
     return Response.json(
-      verificationCount <= 4
+      verificationCount <= 6
         ? { success: true, action: 'waitlist', hostname: verificationCount === 1 ? 'applyfirst.kellychen.dev' : 'applyfirst-careers.pages.dev' }
         : { success: false, 'error-codes': ['timeout-or-duplicate'] },
     );
@@ -275,6 +275,7 @@ async function run() {
   assert.equal(savedRows[0].values[4], 'Chen');
   assert.match(savedRows[0].values[12], /^\d{4}-\d{2}-\d{2}T/, 'consent time must be recorded by the server');
   assert.match(savedRows[0].values[13], /agree to receive ApplyFirst beta access/);
+  assert.match(savedRows[0].values[13], /Opportunity alerts require separate activation/);
   assert.equal(savedRows[0].values[14], 1, 'new public waitlist rows must require email confirmation');
   assert.match(savedRows[0].values[15], /^[a-f0-9]{64}$/, 'only a confirmation token hash may be stored');
   assert.ok(savedRows[0].values[16], 'confirmation expiry must be stored');
@@ -291,7 +292,7 @@ async function run() {
   assert.equal(confirmationResponse.status, 303);
   assert.equal(
     confirmationResponse.headers.get('Location'),
-    'https://applyfirst.kellychen.dev/?waitlist=confirmed#waitlist',
+    'https://applyfirst.kellychen.dev/?waitlist=confirmed&waitlistRef=' + acceptedPayload.confirmationRef + '#waitlist',
   );
   assert.ok(waitlistRows[0].emailConfirmedAt, 'confirmation must activate the waitlist row');
   assert.equal(sentEmails.length, 2, 'the owner should be notified only after the student confirms');
@@ -310,7 +311,13 @@ async function run() {
   response = await captureWorker.fetch(waitlistRequest('missing-name', {
     firstName: '',
   }), env);
-  assert.equal(response.status, 400, 'public waitlist requests must include both name fields');
+  assert.equal(response.status, 400, 'public waitlist requests must include a first name');
+  const beforeInvalidNames = sentEmails.length;
+  for (const [token, lastName] of [['missing-last', undefined], ['blank-last', '   ']]) {
+    response = await captureWorker.fetch(waitlistRequest(token, { lastName }), env);
+    assert.equal(response.status, 400, 'public waitlist requests must include a last name');
+  }
+  assert.equal(sentEmails.length, beforeInvalidNames);
   assert.equal(savedRows.length, 1, 'invalid identity data must not write to D1');
 
   response = await captureWorker.fetch(waitlistRequest('invalid-interest', {
@@ -323,7 +330,7 @@ async function run() {
     referralSource: 'APIA Scholars',
     referralDetail: 'must not be retained',
   }), env);
-  assert.equal(response.status, 200, 'a valid referral without a follow-up field should be accepted');
+  assert.equal(response.status, 200, 'waitlist signup without referral detail should be accepted');
   assert.equal(savedRows.length, 2, 'the second valid request should write exactly once');
   assert.equal(savedRows[1].values[1], 'APIA Scholars');
   assert.equal(savedRows[1].values[2], null, 'hidden referral detail must not be stored for unrelated choices');
@@ -368,7 +375,7 @@ async function run() {
   assert.equal(savedRows[2].values[12], '2026-10-28T12:00:00.000Z');
   assert.equal(savedRows[2].values[13], 'I agree to receive ApplyFirst beta alerts.');
   assert.match(sentEmails.at(-1).subject, /Student Tester/);
-  assert.match(sentEmails.at(-1).html, /A student enabled opening alerts from My Focus/);
+  assert.match(sentEmails.at(-1).html, /A student enabled opening alerts from Alerts/);
   assert.match(sentEmails.at(-1).html, />Alert Setup</);
   assert.doesNotMatch(sentEmails.at(-1).html, />School</);
   assert.doesNotMatch(sentEmails.at(-1).html, />Referral</);

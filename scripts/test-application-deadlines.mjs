@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applicationDateFromText, usableDeadline } from '../src/application-deadlines.js';
+import { applicationDateFromText, usableDeadline, pastApplicationDate } from '../src/application-deadlines.js';
 import { createSourceAnalysis } from '../src/monitoring.js';
 import { opportunities, monitoringOnlySources } from '../src/opportunities.js';
 import { classifySourceText, getCuratedTemporalExpiry } from '../workers/applyfirst-watch-worker.js';
@@ -113,3 +113,7 @@ test('catalog avoids inferred dates and keeps independently verified deadlines',
     if (o.id === 'bank-of-america-student-leaders') assert.equal(usableDeadline(o.deadline,o.id),'February 15, 2027 at 11:59 PM ET');
   }
 });
+
+assert.equal(pastApplicationDate({deadline:'December 1, 2026'},Date.parse('2026-12-02T12:01Z')),true);
+assert.equal(pastApplicationDate({deadline:'December 1, 2026'},Date.parse('2026-12-02T01:00Z')),false);
+assert.equal(pastApplicationDate({deadline:'Listing expires December 1, 2026'}),false);

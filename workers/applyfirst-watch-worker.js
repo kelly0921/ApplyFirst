@@ -1,3 +1,6 @@
+import { escapeHtml, notificationLayout, notificationCard, notificationDetails, notificationActions, notificationFeedback, notificationUnsubscribe, renderOpeningEmail } from './notification-template.js';
+import { automationHealth } from './automation-health.js';
+import { directoryLinks, planQueries } from './discovery-planning.js';
 import { canVerifySource, recordVerification, verificationHistory } from './manual-verifications.js';
 import { applicationDateFromText, isListingTiming, openingDateFromText, usableDeadline } from '../src/application-deadlines.js';
 import { admissionsEndpoint, admissionsText, admissionsSignal } from './admissions-source.js';
@@ -5,7 +8,7 @@ import { applicationDeadline, verifyPrepIntake } from './prep-intakes.js';
 import { plannerTrace, writeDecisions, notificationHistory } from './notification-decisions.js';
 import { sourceHealth, cycleHealth } from '../src/source-health.js';
 import { recoveryPolicy, recoverySchedule, sourceHttpError } from './source-recovery.js';
-import { discoveryLog, getQuota, guardedSearch, providerFailure } from './discovery-limits.js';
+import { braveFailure, discoveryLog, getQuota, guardedSearch, providerFailure } from './discovery-limits.js';
 import { activationEvents, productEvent, serverEvents, setupContext, setupEvents, trackingId, workspaceEvents } from './product-events.js';
 import { appliedAiSearchAt, isAppliedAiLead } from './applied-ai-radar.js';
 import { buildAccessEmail } from './access-emails.js';
@@ -253,7 +256,11 @@ export default {
       ctx.waitUntil(runScheduledDiscoverySearch(env, controller).catch((error) => logScheduledDiscoveryError(error)));
     }
 
-    if (shouldRunScheduledProactiveDelivery(env)) {
+    if (env.OPPORTUNITY_EMAIL_PAUSED === 'true') {
+      ctx.waitUntil(writeDecisions(env, 'scheduled', [
+        { request:null, outcome:'delivery_paused', items:[] },
+      ]));
+    } else if (shouldRunScheduledProactiveDelivery(env)) {
       ctx.waitUntil(
         runProactiveDelivery(env, {
           trigger: controller.cron || 'scheduled',
@@ -352,6 +359,16 @@ function logScheduledDiscoveryError(error) {
       error: cleanString(error?.message || String(error), 500),
     }),
   );
+}
+
+function checkOpportunitySend(env, dryRun, manual) {
+  if (dryRun) return;
+  if (env.OPPORTUNITY_EMAIL_PAUSED === 'true') {
+    throw httpError(409, 'Opportunity emails are paused. Previews remain available.');
+  }
+  if (manual && env.MANUAL_OPPORTUNITY_SENDS_PAUSED === 'true') {
+    throw httpError(409, 'Manual sends are paused. Previews remain available.');
+  }
 }
 
 function shouldRunScheduledProactiveDelivery(env) {
@@ -4319,7 +4336,7 @@ async function saveWatchRequest(request, env, ctx) {
       cleanString(body.notificationConsentAt || now, 80),
       cleanString(
         body.notificationConsentText ||
-          'I agree to receive My Focus recommendations and alerts for programs I watch. I can unsubscribe from any alert email.',
+          'I agree to receive personalized recommendations and alerts for programs I watch. I can unsubscribe from any alert email.',
         260,
       ),
       numberOrZero(body.matchCount),
@@ -4470,7 +4487,8 @@ async function runMonitoring(env, options = {}) {
       ).bind(until, source.id, until).run();
       continue;
     }
-    const check = await checkOfficialSource(env, source, { dryRun });
+    const check = await checkOfficialSource(env, source, { dryRun,
+      suppressSend: options.trigger === 'manual' && env.MANUAL_OPPORTUNITY_SENDS_PAUSED === 'true' });
     checks.push(check);
     if (check.recovery?.retryNotBefore) remember(source.url, check.recovery.retryNotBefore);
   }
@@ -4693,7 +4711,8 @@ async function checkOfficialSource(env, source, options = {}) {
       wouldCreateAlertCandidate: shouldCreateAlertCandidate,
       status: detectedStatus,
       autoAlerted: false,
-      wouldAutoSend: openTransition && shouldAutoSendWatchedOpenAlerts(env),
+      wouldAutoSend: !options.suppressSend && openTransition && shouldAutoSendWatchedOpenAlerts(env) &&
+        !confirmationKey(source.program_id) && !shouldRunScheduledProactiveDelivery(env),
       schedulePhase: nextSchedule.currentPhase,
       nextCheckAt: nextSchedule.nextCheckAt,
       nextDiscoveryAt: nextSchedule.nextDiscoveryAt,
@@ -4782,9 +4801,22 @@ async function checkOfficialSource(env, source, options = {}) {
     .run();
 
   await upsertSourceScheduleAfterCheck(env, nextSchedule);
+  if (!errorMessage && env.AUTO_DISCOVERY_SEARCH_ENABLED === 'true' &&
+      env.AUTO_DISCOVERY_SEARCH_DRY_RUN !== 'true') {
+    try {
+      for (const link of directoryLinks(source, rawText)) {
+        await env.DB.prepare(`insert into discovery_candidates
+          (id,program_id,official_source_id,candidate_url,title,source,confidence,status,reason)
+          values (?,?,?,?,?,'Official page link','low','pending_review',
+            'Related link on the monitored page. Verify the cycle and audience before adoption.')
+          on conflict(program_id,candidate_url) do nothing`)
+          .bind(crypto.randomUUID(),source.program_id,source.id,link.candidateUrl,link.title).run();
+      }
+    } catch { console.warn('Directory review unavailable',source.program_id); }
+  }
 
   // All senders must see the same persisted status and source health.
-  if (candidateId && openTransition && shouldAutoSendWatchedOpenAlerts(env) &&
+  if (!options.suppressSend && candidateId && openTransition && shouldAutoSendWatchedOpenAlerts(env) &&
       !confirmationKey(source.program_id) && !shouldRunScheduledProactiveDelivery(env)) {
     autoSendResult = await sendCandidateNotifications(env, candidateId, { trigger: 'auto' });
     if (hasSuccessfulDelivery(autoSendResult)) {
@@ -5026,23 +5058,10 @@ async function getDiscoveryQueue(env, url) {
     inner join official_sources
       on official_sources.id = source_schedule_profiles.official_source_id
     left join (
-      select
-        watch_request_programs.program_id,
-        count(distinct watch_requests.id) as active_watch_count
-      from watch_request_programs
-      inner join watch_requests
-        on watch_requests.id = watch_request_programs.watch_request_id
-      where watch_requests.status = 'active'
-        and (
-          watch_requests.workspace_id is null
-          or exists (
-            select 1 from beta_program_watches preference
-            where preference.workspace_id = watch_requests.workspace_id
-              and preference.program_id = watch_request_programs.program_id
-              and preference.is_watching = 1
-          )
-        )
-      group by watch_request_programs.program_id
+      select program_id, count(distinct workspace_id) as active_watch_count
+      from beta_program_watches
+      where is_watching=1 and workspace_id in (${STUDENT_WORKSPACE_IDS_SQL})
+      group by program_id
     ) watched
       on watched.program_id = official_sources.program_id
     left join (
@@ -5061,6 +5080,7 @@ async function getDiscoveryQueue(env, url) {
         when coalesce(candidates.pending_candidate_count,0)>0 and coalesce(official_sources.last_error_message,'')='' then 3
         else 2 end,
       coalesce(watched.active_watch_count, 0) desc,
+      case source_schedule_profiles.current_phase when 'active' then 0 when 'warmup' then 1 else 2 end,
       case when coalesce(official_sources.last_error_message, '') != '' then 0 else 1 end,
       source_schedule_profiles.next_discovery_at asc,
       official_sources.program_name asc
@@ -5266,7 +5286,7 @@ async function runDiscoverySearch(env, body = {}) {
       candidates: [],
     };
 
-    const unique = [...new Map(item.discoveryQueries.map(q => [q.query.trim().replace(/\s+/g, ' '), q])).values()];
+    const unique = planQueries(item, trigger === 'scheduled_discovery', generatedAt);
     // Keep both Explore cohorts. Other scheduled searches only need a second
     // query when the first one did not find a credible replacement.
     for (const queryInfo of unique.slice(0, maxQueriesPerProgram)) {
@@ -5486,9 +5506,9 @@ function buildDiscoverySearchSetup(provider) {
 }
 
 async function searchDiscoveryProvider(env, provider, apiKey, query, options) {
-  return guardedSearch(env, provider, signal => {
+  return guardedSearch(env, provider, (signal, observeQuota) => {
     const search = provider === 'brave' ? searchBraveDiscovery : searchTavilyDiscovery;
-    return search(apiKey, query, { ...options, signal });
+    return search(apiKey, query, { ...options, signal, observeQuota });
   });
 }
 
@@ -5509,9 +5529,10 @@ async function searchBraveDiscovery(apiKey, query, options) {
   });
 
   if (!response.ok) {
-    throw providerFailure(response);
+    throw await braveFailure(response);
   }
 
+  options.observeQuota(response);
   const data = await response.json();
 
   return (data.web?.results || [])
@@ -6822,8 +6843,9 @@ async function createAlertCandidate(env, { source, sourceCheckId, analysis, stat
       candidate_type,
       title,
       summary,
-      status
-    ) values (?, ?, ?, ?, ?, ?, ?, ?)`,
+      status,
+      created_at
+    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       candidateId,
@@ -6834,6 +6856,7 @@ async function createAlertCandidate(env, { source, sourceCheckId, analysis, stat
       `${source.program_name}: ${analysis.reviewDecision}`,
       analysis.note,
       status || 'pending_review',
+      new Date().toISOString(),
     )
     .run();
 
@@ -7200,6 +7223,7 @@ async function getWatchStatus(env) {
     alertDeliveries: deliveries,
     deliveryConfig: {
       opportunityEmailPaused: env.OPPORTUNITY_EMAIL_PAUSED === 'true',
+      manualSendsPaused: env.MANUAL_OPPORTUNITY_SENDS_PAUSED === 'true',
       email: Boolean(env.EMAIL && env.ALERT_FROM_EMAIL),
       sms: hasSmsDeliveryConfig(env),
       smsProvider: getSmsProvider(env),
@@ -7246,6 +7270,7 @@ async function getPublicLibraryStatus(env) {
     ok: true,
     generatedAt: new Date().toISOString(),
     programs,
+    opportunityEmailPaused: env.OPPORTUNITY_EMAIL_PAUSED === 'true',
   };
 }
 
@@ -7347,6 +7372,7 @@ async function getReviewHistory(env, url) {
     ok: true,
     generatedAt: new Date().toISOString(),
     limit,
+    automationHealth: await automationHealth(env).catch(() => null),
     discoveryQuota: await getQuota(env, env.DISCOVERY_SEARCH_PROVIDER || 'brave')
       .catch(() => ({ provider: env.DISCOVERY_SEARCH_PROVIDER || 'brave', reason: 'unavailable' })),
     searchRuns: (searchRuns.results || []).map(formatDiscoverySearchRunHistory),
@@ -7815,9 +7841,7 @@ async function getPendingCandidates(env, url) {
 
 async function runProactiveDelivery(env, options = {}) {
   const dryRun = options.dryRun !== false;
-  if (!dryRun && env.OPPORTUNITY_EMAIL_PAUSED === 'true') {
-    throw httpError(409, 'Opportunity emails are paused. Previews remain available.');
-  }
+  checkOpportunitySend(env, dryRun, !options.scheduled && options.trigger !== 'watch_setup');
   const force = Boolean(options.force);
   const onboardingOnly = Boolean(options.onboardingOnly);
   const generatedAt = new Date().toISOString();
@@ -7921,7 +7945,6 @@ async function runProactiveDelivery(env, options = {}) {
       decision.reason = onboardingOnly ? 'outside_onboarding' : 'no_actionable_signal';
       if (focusMatch && onboardingDue) {
         decision.reason = 'no_onboarding_signal';
-        decision.kind = 'onboarding';
         const onboardingDeliveryClass = classifyOnboardingCandidate(program, { now: generatedAt });
         if (onboardingDeliveryClass) {
           const onboardingEligibility = evaluateStudentDelivery({
@@ -7931,6 +7954,7 @@ async function runProactiveDelivery(env, options = {}) {
             isFutureCycle: isProgramCycleInFuture(cycleKey, generatedAt),
             watchSpecific: false,
           });
+          if (onboardingEligibility.eligible) decision.kind = 'onboarding';
           decision.reason = onboardingEligibility.suppressionReason || 'already_sent';
           const onboardingChangeKey = buildDeliverySemanticChangeKey({
             status: program.status,
@@ -8754,7 +8778,9 @@ async function getProactiveDeliveryInputs(env, preferredWatchRequestId = '') {
         schedule.curated_open_date as curatedOpenDate,
         case when readiness.decision = 'ready' then schedule.curated_deadline else '' end as curatedDeadline,
         case
-          when readiness.decision = 'watch_only' then live_candidate.created_at
+          -- Refreshing an existing opening does not make it a new opening.
+          when live_candidate.candidate_type = 'opening' or readiness.decision = 'watch_only'
+            then live_candidate.created_at
           when state.last_checked_at is not null
             and (catalog.verified_at is null or state.last_checked_at > catalog.verified_at)
             then coalesce(state.last_changed_at, state.last_checked_at)
@@ -9376,7 +9402,7 @@ async function sendProactiveImmediateEmail(env, recipient, prepared, item) {
       curatedDeadline: proactiveItem.curatedDeadline,
       repeatCycle: proactiveItem.repeatCycle === true,
       deliveryIntent: proactiveItem.deliveryIntent || '',
-      summary: `Source-confirmed update for a program that ${proactiveItem.matchReason || 'matches My Focus'}.`,
+      summary: `Source-confirmed update for a program that ${proactiveItem.matchReason || 'matches your preferences'}.`,
     },
     recipient,
     recipient.email,
@@ -9713,10 +9739,8 @@ async function manualAlertPreview(env, candidate, pending, results, options) {
 
 async function sendCandidateNotifications(env, candidateId, options = {}) {
   const dryRun = Boolean(options.dryRun);
-  if (!dryRun && env.OPPORTUNITY_EMAIL_PAUSED === 'true') {
-    throw httpError(409, 'Opportunity emails are paused. Previews remain available.');
-  }
   const manual = options.manual === true;
+  checkOpportunitySend(env, dryRun, manual);
   const preferredWatchRequestId = cleanString(options.preferredWatchRequestId, 120);
   const candidate = await env.DB.prepare(
     `${alertEvidenceSql}
@@ -12171,79 +12195,6 @@ function normalizeWorkspaceState(value) {
   };
 }
 
-// Inline styling and real text keep the hierarchy intact with images disabled.
-function notificationLayout(label, title, intro, cards, footer) {
-  // Inline borders and gaps also separate cards in clients that strip styles or invert colors.
-  return `<!doctype html><html lang="en"><head>
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <meta name="color-scheme" content="light dark">
-    <style>
-    @media (prefers-color-scheme: dark) {
-      .af-page,.af-stack{background:#080f19!important}
-      .af-head,.af-foot{background:#142334!important;color:#eff6ff!important}
-      .af-card{background:#1b2b3e!important;border-color:#5e768d!important;border-top-color:#72c9d6!important;color:#e2edf6!important}
-      .af-card h2,.af-head h1,.af-date{color:#fff!important}
-      .af-card p,.af-card td,.af-head p,.af-foot p{color:#e2edf6!important}
-      .af-card th,.af-card .af-muted,.af-card .af-feedback{color:#b9cbdd!important}
-      .af-card table,.af-feedback{border-color:#4a6076!important}
-      .af-card .af-highlight,.af-card a,.af-foot a{color:#86dfed!important}
-      .af-card .af-cta{background:#93e0eb!important;color:#0b2834!important}
-    }
-    </style></head><body style="margin:0">
-    <div class="af-page" style="background:#eef2f6;padding:12px 0">
-    <div style="max-width:640px;margin:auto;font:15px/1.5 Arial,sans-serif;color:#15243a;overflow-wrap:anywhere">
-      <div class="af-head" style="background:#fff;border-radius:14px 14px 0 0;padding:16px 5%">
-        <strong style="font-size:17px">${escapeHtml(label)}</strong>
-        <h1 style="font-size:25px;line-height:1.2;letter-spacing:-.5px;margin:6px 0 0">${escapeHtml(title)}</h1>
-        ${intro ? `<p style="margin:8px 0 0;color:#36526a;font-size:16px">${escapeHtml(intro)}</p>` : ''}
-      </div>
-      <div class="af-stack" style="background:#f4f7f9;padding:0 3% 22px">${cards}</div>
-      <div class="af-foot" style="background:#fff;border-radius:0 0 14px 14px;padding:18px 5%;color:#526478;font-size:13px">${footer}</div>
-    </div></div></body></html>`;
-}
-
-function notificationCard(content) {
-  return `<div style="height:22px;line-height:22px" aria-hidden="true">&nbsp;</div>
-    <div class="af-card" style="background:#fff;border:1px solid #d6e1e7;border-top:3px solid #458497;border-radius:13px;padding:19px 4%">${content}</div>`;
-}
-
-function notificationDetails(card) {
-  const rows = [
-    [card.timingLabel, card.timingValue],
-    ['Location', card.location],
-    ['Eligibility', card.eligibilityNote],
-    ['To apply', card.requirement],
-  ];
-  return `<table cellpadding="0" cellspacing="0" width="100%" style="margin:12px 0 0;border-top:1px solid #d6e1e7;border-collapse:collapse;font:15px/1.45 Arial,sans-serif;color:#35495c">
-    ${rows.map(([label, value], i) => !value ? '' : `<tr>
-      <th scope="row" align="left" valign="top" width="26%" style="padding:8px 10px 0 0;color:#506479;font-size:14px">${escapeHtml(label)}</th>
-      <td valign="top" style="padding:8px 0 0">${i === 0 ? `<strong class="af-date">${escapeHtml(value)}</strong>` : escapeHtml(value)}</td>
-    </tr>`).join('')}</table>`;
-}
-
-function notificationActions(sourceUrl, programUrl, secondaryLabel) {
-  return `<p style="margin:14px 0 8px;font-size:14px;font-weight:bold">
-    <a class="af-cta" href="${escapeHtml(sourceUrl)}" style="display:inline-block;background:#10647a;color:#fff;text-decoration:none;border-radius:8px;padding:11px 14px;margin-right:12px">View Official Source</a>
-    <a href="${escapeHtml(programUrl)}" style="display:inline-block;color:#11627d;padding:10px 0">${escapeHtml(secondaryLabel)}</a>
-  </p>`;
-}
-
-function notificationFeedback(links, digest) {
-  if (!links.useful) return '';
-  const link = (url, label) => `<a href="${escapeHtml(url)}" style="display:inline-block;color:#11627d;padding:4px 0;margin-right:10px">${label}</a>`;
-  return `<div class="af-feedback" style="border-top:1px solid #e2e9ef;padding-top:8px;font-size:13px;color:#43566a">
-    <strong>${digest ? 'Good match?' : 'Was this alert useful?'}</strong>
-    ${link(links.useful, digest ? 'Yes' : 'Useful')}
-    ${link(links.notRelevant, digest ? 'No' : 'Not relevant')}
-    ${link(links.alreadyKnew, 'Already knew')}
-    ${link(links.inaccurate, digest ? 'Report incorrect info' : 'Information looks wrong')}
-  </div>`;
-}
-
-function notificationUnsubscribe(url) {
-  return `<a href="${escapeHtml(url)}" style="color:#11627d">Unsubscribe from ApplyFirst alerts</a>.`;
-}
-
 function buildAlertMessage(env, candidate, recipient, proactiveContext = null) {
   const programName = candidate.programName || candidate.title || 'Tracked Program';
   const sourceUrl = candidate.url || publicAppUrl(env);
@@ -12291,20 +12242,7 @@ function buildAlertMessage(env, candidate, recipient, proactiveContext = null) {
     '',
     `Unsubscribe from ApplyFirst alerts: ${unsubscribeUrl}`,
   ].join('\n');
-  const card = notificationCard(`
-    <p style="margin:0 0 6px"><strong>Applications:</strong> ${escapeHtml(alertCopy.applicationStatus)}</p>
-    <p style="margin:0 0 15px;font-size:13px;color:#526478">${escapeHtml(alertCopy.trustLine)}</p>
-    <strong>Why you are seeing this</strong>
-    <p style="margin:4px 0;color:#34455a">${escapeHtml(matchExplanation)}</p>
-    ${alertCopy.facts ? `<p class="af-highlight" style="margin:8px 0;color:#185f71;font-weight:bold">${escapeHtml(alertCopy.facts)}</p>` : ''}
-    ${notificationDetails(alertCopy)}
-    ${notificationActions(trackedSourceUrl, programUrl, 'View in ApplyFirst')}
-    <p style="margin:0 0 14px;color:#526478;font-size:13px"><strong>Beta alert:</strong> ${escapeHtml(alertCopy.betaNote)}</p>
-    ${notificationFeedback(feedbackUrls, false)}`);
-  const html = notificationLayout(
-    `ApplyFirst ${alertCopy.label}`, alertCopy.headline, alertCopy.summary, card,
-    `You are receiving this through your ApplyFirst alert setup. ${notificationUnsubscribe(unsubscribeUrl)}`,
-  );
+  const html = renderOpeningEmail({ alertCopy, matchExplanation, trackedSourceUrl, programUrl, feedbackUrls, unsubscribeUrl });
 
   return {
     subject,
@@ -12606,15 +12544,6 @@ function publicAppUrl(env) {
 
 function watchWorkerUrl(env) {
   return (env.WATCH_WORKER_PUBLIC_URL || env.PUBLIC_APP_URL || 'https://applyfirst-careers.pages.dev').replace(/\/$/, '');
-}
-
-function escapeHtml(value) {
-  return cleanString(value, 2000)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function requireDatabase(env) {

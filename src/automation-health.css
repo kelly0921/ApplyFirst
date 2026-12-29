@@ -1,0 +1,10 @@
+.automation-health{background:white;color:#172638;border:1px solid #dce5ed;border-radius:16px;padding:20px;margin:14px 0;min-width:0}
+.automation-health header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
+.automation-health h2{font-size:19px;margin:0}
+.automation-health small,.automation-health span{font-size:13px;color:#50647a;line-height:1.5}
+.ah-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(208px,100%),1fr));gap:16px;margin:16px 0}
+.ah-grid>div{display:grid;gap:5px;align-content:start;border-left:3px solid #188396;padding-left:12px}
+.ah-grid .ah-warning{border-color:#cb8732}
+.ah-grid strong{font-size:18px;line-height:1.3}
+.automation-health summary{cursor:pointer;color:#096776;font-weight:650;padding:10px 0 2px}
+.automation-health details{font-size:14px;line-height:1.5;border-top:1px solid #e5ebf0}

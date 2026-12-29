@@ -38,6 +38,10 @@ assert.equal(response.status, 200);
 assert.match(response.headers.get('cache-control'), /max-age=60/);
 assert.equal(payload.ok, true);
 assert.deepEqual(payload.programs, rows);
+assert.equal(payload.opportunityEmailPaused, false);
+const paused = await watchWorker.fetch(new Request('https://worker.example/library/status'),
+  { ...env, OPPORTUNITY_EMAIL_PAUSED: 'true' }, {});
+assert.equal((await paused.json()).opportunityEmailPaused, true);
 assert.match(executedQuery, /confidence = 'high'/);
 assert.match(executedQuery, /status in \('open', 'deadline', 'opening_soon'\)/);
 assert.match(executedQuery, /confidence in \('high', 'medium'\)/);

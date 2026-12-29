@@ -1,0 +1,164 @@
+/* Shared student surfaces. Keep status colors independent of navigation. */
+.app-shell, .landing-shell {
+  --af-text:#18283c;
+  --af-dim:#526479;
+  --af-teal:#076e80;
+  --af-wash:#edf7f8;
+  --af-line:#dce5eb;
+  --af-radius:16px;
+  --af-space:clamp(16px,2vw,26px);
+  --af-title:clamp(26px,2.35vw,34px);
+  --af-speed:160ms;
+  --af-shadow:0 6px 20px #213c5510;
+  --ink:var(--af-text);
+  --muted:var(--af-dim);
+  --line:var(--af-line);
+  --shadow:var(--af-shadow);
+}
+.app-shell :is(.programs-header,.focus-center) h1 {
+  font-size:var(--af-title); letter-spacing:-.035em; line-height:1.18; font-weight:700;
+}
+:is(.app-shell,.landing-shell) :is(button,a,summary,select):focus-visible {
+  outline:3px solid #09839a; outline-offset:3px;
+}
+@media(prefers-reduced-motion:no-preference) {
+  :is(.site-header,.programs-header,.library-workspace,.focus-center,.landing-shell) :is(button,a,summary) {
+    transition:background-color var(--af-speed),color var(--af-speed),box-shadow var(--af-speed);
+  }
+}
+@media(prefers-reduced-motion:reduce) {
+  .app-shell,.landing-shell { --af-speed:0s }
+  html:has(.app-shell,.landing-shell) {scroll-behavior:auto}
+}
+.app-shell .site-header {display:flex;justify-content:space-between;gap:12px;padding:10px clamp(12px,3vw,40px)}
+.app-shell .site-header nav {display:flex;overflow:visible;flex-wrap:nowrap;gap:12px}
+.app-shell .nav-tabs {border:0;background:transparent;padding:0}
+.app-shell .nav-tabs button {min-height:40px;font-size:14px;font-weight:600}
+.app-shell .nav-tabs button.active {background:var(--af-wash);color:var(--af-teal);box-shadow:none}
+.student-account {position:relative}
+.student-account summary {display:grid;place-items:center;list-style:none;width:40px;height:40px;cursor:pointer;border-radius:50%;background:#f1f5f8;color:var(--af-dim)}
+.student-account summary::-webkit-details-marker {display:none}
+.student-account>div {position:absolute;right:0;top:calc(100% + 8px);width:184px;background:white;box-shadow:0 10px 32px #243e6026;border:1px solid var(--af-line);padding:6px;border-radius:14px}
+.nav-status .student-account button {display:block;width:100%;text-align:left;background:white;border:0;min-height:42px;font-weight:550;font-size:14px;padding:10px}
+.student-account button:hover,.student-account summary:hover {background:var(--af-wash)}
+@media(max-width:760px){
+  .site-header .brand-copy em {display:none}
+  .app-shell .site-header,.app-shell .site-header nav,.app-shell .nav-status {gap:5px}
+  .app-shell .nav-tabs button {padding:6px 8px;font-size:13px;white-space:nowrap}
+  .app-shell .site-header.has-admin {flex-wrap:wrap}
+}
+@media(max-width:500px){
+  .site-header.has-admin .brand-copy {display:none}
+}
+@media(max-width:370px){
+  .site-header .brand-copy {display:none}
+  .app-shell .site-header {padding-inline:7px}
+}
+.app-shell .site-header{flex-direction:row;align-items:center}
+.app-shell .site-header nav {width:auto;margin-left:auto}
+.library-workspace .opportunity-record {grid-template-columns:minmax(0,1fr) 40px;align-items:start;gap:6px;padding:17px 16px}
+.library-workspace .record-main {gap:7px}
+.library-workspace .bookmark-button {width:40px;height:40px;border:0;background:transparent;color:var(--muted)}
+.library-workspace .bookmark-button:is(:hover,.saved) {background:var(--af-wash);color:var(--af-teal)}
+.library-workspace .record-title h3 {font-size:17px;font-weight:680;letter-spacing:-.018em;line-height:1.3}
+.library-workspace .record-title p {font-size:14px;font-weight:500}
+.app-shell .status-pill {font-size:12px;font-weight:630;text-transform:none;letter-spacing:0;border:0;padding:4px 9px;min-height:24px}
+.app-shell .record-timing-signal {font-size:13px;font-weight:540;line-height:1.45;color:#116777}
+.app-shell .record-summary span {font-size:13px;color:var(--af-dim)}
+.detail-panel .detail-status-strip {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.detail-panel .detail-status-strip .status-pill {order:-1}
+.detail-due {font-size:14px;font-weight:600;color:#7a4214;line-height:1.45}
+.app-shell .detail-panel .detail-title-line {font-weight:690;font-size:clamp(21px,2vw,26px);letter-spacing:-.025em}
+.app-shell .detail-panel .detail-header-meta {font-size:14px;font-weight:520}
+.app-shell .detail-panel :is(.detail-eligibility-section,.detail-overview-copy)>span {font-size:16px;text-transform:none;letter-spacing:-.015em;font-weight:660;color:var(--af-text)}
+.app-shell .detail-overview-copy p,.app-shell .detail-eligibility-section p {font-size:15px;line-height:1.6;color:#35465a}
+@media(max-width:980px){
+  .library-workspace .opportunity-record.selected {background:white;box-shadow:none}
+  .library-workspace .opportunity-record {padding:16px 12px}
+}
+
+.bookmark-feedback {
+  position: fixed;
+  bottom: max(24px,env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  width: max-content;
+  max-width: 90vw;
+  padding: 11px 18px;
+  border-radius: 12px;
+  box-shadow: 0 5px 22px #15314722;
+  color: white;
+  background: #153447;
+  font-size: 14px;
+  pointer-events: none;
+}
+.mobile-program .bookmark-feedback { bottom: calc(90px + env(safe-area-inset-bottom)); }
+.saved-alerts {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.saved-alerts span button {
+  color: #006679;
+  background: transparent;
+  padding: 6px 0;
+  min-height: 40px;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.detail-actions button.detail-watch-action, .saved-alerts .row-alert-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 10px;
+  border: 1px solid #83bbc3;
+  background: #eaf7f8;
+  color: #006679;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  padding: 8px 12px;
+  white-space: nowrap;
+  min-height: 40px;
+  cursor: pointer;
+}
+.detail-actions button.detail-bookmark { min-height: 40px; color: #41576a; }
+.detail-actions button.detail-bookmark.saved { color: #006679; }
+:is(.detail-actions,.saved-alerts) button[aria-pressed=true][data-ready=false] { background: white; border-color: #b8cbd5; color: #435869; }
+:is(.detail-actions,.saved-alerts) button[data-ready=true] { background: #e5f6ee; color: #10654b; border-color: #92cab6; }
+:is(.detail-actions,.saved-alerts) button[data-ready]:hover { border-color: #006679; }
+.saved-alerts button:disabled { opacity: .65; cursor: wait; }
+@media (max-width: 390px) {
+  .mobile-program .detail-actions :is(button.detail-bookmark,button.detail-watch-action) { padding-inline: 6px; gap: 4px; font-size: 13px; }
+  .mobile-program .detail-actions .detail-bookmark svg { width: 16px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bookmark-feedback { animation: student-fade .16s ease-out; }
+  button[data-ready] { transition: background-color .15s, border-color .15s; }
+}
+.fc-program small.focus-due {color:#835122}
+.program-progress-heading p {font-size:14px;color:var(--muted);margin:4px 0;line-height:1.45}
+.library-workspace .empty-state button {background:var(--af-teal);color:white;border:0;padding:12px 18px;border-radius:10px;cursor:pointer}
+@media(max-width:560px){
+  .library-workspace .record-summary span:nth-child(3) {display:none}
+}
+.landing-shell .workspace-access {border-radius:var(--af-radius);box-shadow:var(--af-shadow)}
+.app-shell .record-title h3 {display:flex;align-items:baseline;gap:6px}
+.app-shell .record-title h3 .record-confirmed {flex:none;margin:0}
+.app-shell .record-summary span+span::before {content:none}
+.app-shell .record-summary {column-gap:12px;row-gap:3px}
+@media(max-width:380px){
+}
+@media(max-width:370px){
+}

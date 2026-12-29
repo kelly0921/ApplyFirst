@@ -343,6 +343,20 @@ curl "https://applyfirst-watch.YOUR-SUBDOMAIN.workers.dev/watch/discovery" \
 
 Discovery items include structured query packs, priority labels, active watcher counts, pending URL candidate counts, and review reasons.
 
+### Search budget and recovery
+
+Scheduled searches, Applied AI research and manual previews share each provider's D1 allowance.
+The Worker reserves each attempt before fetching, up to 10 before noon UTC, 20 per UTC day
+and 600 per UTC month. Preview and forced searches also consume this allowance.
+The provider's separate spending limit still applies. A preview can incur provider charges.
+
+Brave monthly usage or request exhaustion pauses searches until the next UTC month or a later
+provider reset. Official page checks continue. The next due search tests recovery under the
+same limits, without an extra probe, a provider switch or a catch-up burst. In Admin, check
+the last successful request after reset. An eligible retry time alone does not prove recovery.
+Prepaid credit exhaustion stays on hold for maintainer review, even across month boundaries.
+Do not clear budget counters to retry a search.
+
 To ask the configured search provider to run the due query packs and save candidate URLs for review:
 
 ```bash

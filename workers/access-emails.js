@@ -33,7 +33,7 @@ export function buildAccessEmail({ kind, url, firstName = '', code }) {
     paragraph(reminder ? 'Here’s a fresh link in case you missed my first invitation.'
       : 'Thanks for joining the waitlist! Your ApplyFirst invitation is ready.');
     paragraph(reminder
-      ? 'It’s easy to bookmark a fellowship and forget to check back. Once alerts are on, select Watch on a program’s page and we’ll email you when applications open.'
+      ? 'It’s easy to bookmark a fellowship and forget to check back. Select Get alerts on a program’s page and enable email for eligible opening updates.'
       : 'Fellowships and research programs open at different times. I built ApplyFirst to check official pages for you and let you know when programs that match your interests open.');
   }
   paragraph(action + '\n' + url, '<strong>' + anchor(url, action) + '</strong>');
@@ -43,18 +43,18 @@ export function buildAccessEmail({ kind, url, firstName = '', code }) {
     paragraph('Open the link on the device you want to use, then select Open my workspace.',
       'Open the link on the device you want to use, then select <strong>Open my workspace</strong>.');
     paragraph(trust, undefined, true);
-    paragraph('Your saved programs, Watches and alert settings will be there. Signing in won’t change your email preferences.');
+    paragraph('Your bookmarks, followed programs and alert settings will be there. Signing in won’t change your email preferences.');
   } else {
     const steps = [
-      'Select <strong>Continue to My Focus</strong>.',
+      'Select <strong>Continue to Alerts</strong>.',
       'Review your class year, interests and alert timing.',
-      'Choose <strong>Activate email alerts</strong> or <strong>Browse without alerts</strong>.',
+      'Choose <strong>Activate email alerts</strong> or <strong>Browse without email alerts</strong>.',
     ];
     plain.push(steps.map((step, i) => (i + 1) + '. ' + step.replace(/<\/?strong>/g, '')).join('\n'));
     content.push('<ol style="margin:0 0 16px;padding-left:23px">' +
       steps.map(step => '<li style="margin:6px 0">' + step + '</li>').join('') + '</ol>');
     paragraph(trust, undefined, true);
-    const fallback = 'Your link works once and expires in 7 days. If it expires before you join, enter this code on the ApplyFirst homepage.';
+    const fallback = 'Your link works once and expires in 7 days. If it expires before you join, select Sign in on the ApplyFirst homepage, choose Invite code, and enter the code above.';
     plain.push('Your private invite code\n' + code + '\n' + fallback + '\n' + home);
     content.push(`<div class="code" style="background:#e7f6f2;border-radius:8px;padding:12px 16px;margin-bottom:16px;font-size:14px">
       <strong>Your private invite code</strong>
@@ -62,7 +62,7 @@ export function buildAccessEmail({ kind, url, firstName = '', code }) {
       ${fallback.replace('ApplyFirst homepage', anchor(home, 'ApplyFirst homepage'))}</div>`);
   }
   const next = returning ? 'Link expired?' : 'Returning on another device?';
-  const instructions = 'Select Sign in with email and enter the address that received your original invitation.';
+  const instructions = 'Sign in with email using the address that received your original invitation. Choose Email link, then Email me a sign-in link.';
   paragraph(next + ' ' + instructions + '\n' + home + '#recover',
     '<strong>' + next + '</strong> ' + instructions.replace('Sign in with email', anchor(home + '#recover', 'Sign in with email')));
   if (returning) {
