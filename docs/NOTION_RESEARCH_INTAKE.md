@@ -18,4 +18,6 @@ Run the December 17–28 handoffs twice in preview. Require zero new duplicates 
 
 For a compact offline result, run `npm run research:intake:preview -- --summary` (optionally followed by a fixture path). It prints JSON with `mode`, `totalCandidates`, `newProposals`, `replayNewProposals`, `liveWrites`, `studentEvents` and `sourceVerificationPerformed`, matching the full preview for the same input. It reads no Notion data and writes no files, queue entries or notifications; the default full output is unchanged.
 
+For automation that needs JSON-only stdout, invoke `node scripts/preview-research-intake.mjs --summary` directly, or append your approved JSON fixture path. The fixture path may also appear before `--summary`.
+
 The proposal is not enabled. Setup requires a scoped Notion connection and a decision on the structured handoff format.
