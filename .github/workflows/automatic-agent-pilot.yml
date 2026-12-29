@@ -1,0 +1,99 @@
+name: ApplyFirst automatic agent pilot
+
+on:
+  issue_comment:
+    types: [created, edited]
+  pull_request_review:
+    types: [submitted]
+  workflow_run:
+    workflows: [Agent checks]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  pilot:
+    # Explicit activation follows connection review; merging this file alone
+    # cannot start an agent or consume its subscription allowance.
+    if: >-
+      vars.APPLYFIRST_AGENT_PILOT_ENABLED == 'true' &&
+      (github.event.sender.login == 'kelly0921' ||
+       github.event.sender.login == 'claude[bot]' ||
+       github.event.sender.login == 'chatgpt-codex-connector[bot]')
+    concurrency:
+      group: applyfirst-agent-pilot-issue-7
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: read
+      id-token: write
+    steps:
+      - name: Load trusted controller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Validate event and claim the bounded step
+        id: prepare
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            require('fs').copyFileSync('./tools/agent-pilot.cjs', `${process.env.RUNNER_TEMP}/applyfirst-pilot-controller.cjs`);
+            const pilot = require('./tools/agent-pilot.cjs');
+            await pilot.prepare({ github, context, core });
+      - name: Load the validated repair branch
+        if: steps.prepare.outputs.operation == 'repair'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: claude/af-issue-7
+          persist-credentials: false
+      - name: Prepare and verify the bounded working branch
+        if: steps.prepare.outputs.run_claude == 'true'
+        env:
+          PILOT_OPERATION: ${{ steps.prepare.outputs.operation }}
+          PILOT_EXPECTED_HEAD: ${{ steps.prepare.outputs.expected_head }}
+        run: |
+          if [ "$PILOT_OPERATION" = build ]; then
+            git switch -c claude/af-issue-7
+          elif [ "$PILOT_OPERATION" = repair ]; then
+            test "$(git rev-parse HEAD)" = "$PILOT_EXPECTED_HEAD"
+          else
+            exit 1
+          fi
+          test "$(git branch --show-current)" = claude/af-issue-7
+      - name: Claude builds or repairs the pilot
+        id: builder
+        if: steps.prepare.outputs.run_claude == 'true'
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          CLAUDE_BRANCH: claude/af-issue-7
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          allowed_bots: 'claude[bot],chatgpt-codex-connector[bot]'
+          allow_fork_prs: 'false'
+          restrict_untrusted_prs: 'true'
+          additional_permissions: 'actions: read'
+          show_full_output: 'false'
+          display_report: 'false'
+          claude_args: >-
+            --max-turns 30
+            --allowedTools 'Read,Glob,Grep,Edit(scripts/preview-research-intake.mjs),Edit(scripts/test-research-intake-preview.mjs),Edit(scripts/test-research-intake-cli.mjs),Write(scripts/test-research-intake-cli.mjs),Edit(docs/NOTION_RESEARCH_INTAKE.md),Bash(npm ci --ignore-scripts --no-audit --no-fund),Bash(npm run agent:check),Bash(npm run research:intake:test),Bash(node --test scripts/test-research-intake-cli.mjs),Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:refs/heads/claude/af-issue-7),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr edit:*),Bash(gh issue view:*),Bash(gh run view:*)'
+      - name: Record result without exposing model logs
+        if: always() && steps.prepare.outputs.run_claude == 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          BUILDER_OUTCOME: ${{ steps.builder.outcome }}
+        with:
+          script: |
+            const pilot = require(`${process.env.RUNNER_TEMP}/applyfirst-pilot-controller.cjs`);
+            await pilot.finish({ github, context, core }, process.env.BUILDER_OUTCOME);
