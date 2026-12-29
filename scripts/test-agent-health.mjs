@@ -53,6 +53,10 @@ test('unknown phase text cannot enter a public alert', () => {
   const c = taskConditions(issue(), [comment(state({ phase: 'blocked_ @outsider SECRET' }))], now)[0];
   assert.match(c.title, /unknown phase/); assert.ok(!JSON.stringify(c).includes('SECRET'));
 });
+test('missing or non-string phases alert instead of crashing the observer', () => {
+  for (const phase of [undefined, null, { toString: 'not callable' }])
+    assert.match(taskConditions(issue(), [comment(state({ phase }))], now)[0].title, /unknown phase/);
+});
 test('latest trusted failed run alerts; stale failed attempts and unrelated runs do not', () => {
   assert.equal(queueConditions([run({ conclusion: 'failure' })], [run()], ago(60), now).length, 1);
   assert.equal(queueConditions([run({ conclusion: 'failure' }), run({ id: 1235 })], [run()], ago(60), now).length, 0);

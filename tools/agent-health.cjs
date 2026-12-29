@@ -9,7 +9,7 @@ const ROOT = `https://github.com/${REPOSITORY}`;
 const MINUTE = 60000;
 const bot = item => item.user?.login === 'github-actions[bot]' && item.user?.type === 'Bot';
 const age = (value, now) => Number.isFinite(Date.parse(value)) ? now.getTime() - Date.parse(value) : Infinity;
-const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const digest = value => createHash('sha256').update(JSON.stringify(value) ?? 'null').digest('hex');
 const validId = value => Number.isSafeInteger(value) && value > 0;
 const taskLink = n => `${ROOT}/issues/${n}`;
 const runLink = n => validId(n) ? `${ROOT}/actions/runs/${n}` : `${ROOT}/actions/workflows/automatic-agent-tasks.yml`;
@@ -44,7 +44,7 @@ function taskConditions(issue, comments, now) {
     `Task #${issue.number} needs attention (${state.phase})`, link,
     'Read the checkpoint and linked run. Ask Claude or Codex to diagnose it. Use /agent retry only after inspection and within the existing repair budget.')];
   const thresholds = { building: 30, repairing: 30, awaiting_checks_and_review: 90, queued: 60, queued_for_capacity: 60, paused_daily_budget: 1800 };
-  if (Object.hasOwn(thresholds, state.phase)) return age(state.updatedAt, now) > thresholds[state.phase] * MINUTE
+  if (typeof state.phase === 'string' && Object.hasOwn(thresholds, state.phase)) return age(state.updatedAt, now) > thresholds[state.phase] * MINUTE
     ? [condition(`task:${issue.number}:stale:${state.phase}:${stamp}`, `Task #${issue.number} is overdue (${state.phase})`, link,
       'Inspect the latest Actions run and current PR checks/review. A delayed service is possible; do not launch another builder while one is running.')]
     : [];
