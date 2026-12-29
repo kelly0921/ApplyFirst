@@ -53,9 +53,10 @@ function signalFor(event, payload, pr, reviewComments = []) {
   if (payload.repository?.full_name !== REPOSITORY) return null;
   if (event === 'issue_comment' && !payload.issue?.pull_request) {
     if (payload.action !== 'created' || payload.issue?.number !== ISSUE || payload.sender?.login !== 'kelly0921' ||
-        payload.sender?.type !== 'User' ||
-        payload.comment?.body?.trim() !== '@claude /applyfirst-pilot') return null;
-    return { kind: 'build', key: `comment:${payload.comment.id}` };
+        payload.sender?.type !== 'User') return null;
+    const command = payload.comment?.body?.trim();
+    if (!['@claude /applyfirst-pilot', '@claude /applyfirst-pilot-recover'].includes(command)) return null;
+    return { kind: command.endsWith('-recover') ? 'build_retry' : 'build', key: `comment:${payload.comment.id}` };
   }
   if (!pr) return null;
   if (event === 'workflow_run') {
@@ -89,6 +90,9 @@ function transition(previous, signal) {
   if (!signal || state.events.includes(signal.key)) return { state, action: 'none', changed: false };
   if (signal.kind === 'build' && state.started) return { state, action: 'none', changed: false };
   if (signal.kind !== 'build' && !state.started) return { state, action: 'none', changed: false };
+  if (signal.kind === 'build_retry' && (state.phase !== 'blocked_builder_or_scope' || state.head || state.repairs >= 2)) {
+    return { state, action: 'none', changed: false };
+  }
   state.events = [...state.events, signal.key].slice(-100);
   if (signal.head && signal.head !== state.head) {
     state.head = signal.head; state.ci = 'pending'; state.review = 'pending';
@@ -96,7 +100,11 @@ function transition(previous, signal) {
   }
   state.receipt = signal.url || null;
   let action = 'none';
-  if (signal.kind === 'build') {
+  if (signal.kind === 'build' || signal.kind === 'build_retry') {
+    if (signal.kind === 'build_retry') {
+      state.repairs += 1;
+      state.recoveryRuns = [...(state.recoveryRuns || []), state.runUrl].slice(-2);
+    }
     state.started = true; state.phase = 'building'; action = 'build';
   } else {
     if (signal.kind === 'ci_pass') state.ci = 'passed';
@@ -127,13 +135,14 @@ function promptFor(action, pr) {
     `Implement issue #${ISSUE} on branch ${BRANCH}. Open a non-draft pull request against main.`;
   return `You are the builder for the bounded ApplyFirst collaboration pilot. ${target}
 Read AGENTS.md, docs/ai/automatic-pilot.md and issue #${ISSUE}, including the controller checkpoint.
+Use Read/Glob/Grep for local inspection and Edit/Write for the four allowed files. File permissions use working-directory-rooted Edit rules. Run approved shell commands directly, without cd prefixes, wrappers or shell scripts. Do not request broader permissions.
 ${action === 'repair' ? 'Read current CI logs and Codex review findings for the current PR head; reproduce and repair supported failures. Do not fix unrelated issues.' : 'Implement only the issue acceptance criteria.'}
 Change only these files: ${[...FILES].join(', ')}.
 Preserve default output and all offline/no-delivery constraints. Do not change workflow files, agent settings, dependencies, credentials, production systems or notifications.
 Run node --test scripts/test-research-intake-cli.mjs if that test is added, npm run research:intake:test, and npm run agent:check. Record actual results.
-Commit and push to ${BRANCH}. The PR body MUST include the literal marker ${PR_MARKER} and link issue #${ISSUE}, scope and verification. Keep exactly one PR for this branch.
+Commit and push with exactly: git push origin HEAD:refs/heads/${BRANCH}. The PR body MUST include the literal marker ${PR_MARKER} and link issue #${ISSUE}, scope and verification. Keep exactly one PR for this branch.
 The pilot uses native Codex review. Do not request another model yourself or repeatedly post review requests. Stop at the updated PR. Do not merge, close the issue, deploy, or send student messages.
-If blocked, post a short factual checkpoint on issue #${ISSUE} without secrets or private reasoning.`;
+If blocked, stop and give a short factual final result without secrets or private reasoning. The trusted controller records the blocked checkpoint.`;
 }
 const args = { owner: 'kelly0921', repo: 'ApplyFirst' };
 async function readState(github) {
@@ -201,11 +210,26 @@ async function prepare({ github, context, core }) {
   const existing = await pilotPR(github);
   const pr = existing ? await checkedPR(github, existing.number) : null;
   const starter = signalFor(context.eventName, payload, null);
+  let recoveryAllowed = false;
+  if (starter?.kind === 'build_retry' && !existing && saved.state.started &&
+      saved.state.phase === 'blocked_builder_or_scope' && !saved.state.head && saved.state.repairs < 2) {
+    const previousId = saved.state.runUrl?.match(/\/actions\/runs\/(\d+)$/)?.[1];
+    if (!previousId) throw new Error('Recovery requires the prior run receipt.');
+    const { data: previous } = await github.rest.actions.getWorkflowRun({ ...args, run_id: Number(previousId) });
+    if (previous.status !== 'completed') throw new Error('Prior run is still active; recovery is blocked.');
+    try {
+      await github.rest.repos.getBranch({ ...args, branch: BRANCH });
+      throw new Error('A partial remote branch exists; inspect it before recovery.');
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+    recoveryAllowed = true;
+  }
   // Any queued event can wake an already-started pilot, but only authenticated
   // provider receipts for its checked PR affect state. Unrelated event contents
   // never become instructions. This survives replacement of pending runs.
   const signals = saved.state.started && pr ? await latestSignals(github, pr)
-    : !saved.state.started && !existing && starter?.kind === 'build' ? [starter] : [];
+    : recoveryAllowed || (!saved.state.started && !existing && starter?.kind === 'build') ? [starter] : [];
   let result = { state: saved.state, action: 'none', changed: false };
   for (const current of signals) {
     const next = transition(result.state, current);
@@ -222,11 +246,25 @@ async function prepare({ github, context, core }) {
     core.setOutput('expected_head', pr?.head.sha || '');
   }
 }
-async function finish({ github, context, core }, outcome) {
+function summarizeExecution(messages) {
+  const result = Array.isArray(messages) ? messages.findLast(m => m?.type === 'result') : null;
+  if (!result) return { available: false };
+  const known = new Set(['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'Agent', 'AskUserQuestion']);
+  const denials = Array.isArray(result.permission_denials) ? result.permission_denials : [];
+  const byTool = {};
+  for (const denial of denials) {
+    const name = known.has(denial.tool_name) ? denial.tool_name : 'other';
+    byTool[name] = (byTool[name] || 0) + 1;
+  }
+  return { available: true, permissionDenials: denials.length, deniedTools: byTool,
+    turns: Number.isSafeInteger(result.num_turns) ? result.num_turns : null };
+}
+async function finish({ github, context, core }, outcome, diagnostics) {
   const saved = await readState(github);
   if (!saved.comment) throw new Error('Missing pilot checkpoint after execution.');
   const pr = await pilotPR(github);
   const checked = pr ? await checkedPR(github, pr.number) : null;
+  if (diagnostics) saved.state.builderDiagnostics = diagnostics;
   const unchangedRepair = checked && saved.state.repairHead === checked.head.sha;
   saved.state.phase = outcome !== 'success' || !checked ? 'blocked_builder_or_scope'
     : unchangedRepair ? 'blocked_no_new_revision' : 'awaiting_checks_and_review';
@@ -241,4 +279,4 @@ async function finish({ github, context, core }, outcome) {
   await saveState(github, saved.comment, saved.state, context);
   if (!checked || outcome !== 'success' || unchangedRepair) core.setFailed('Builder did not leave a successful new in-scope revision. See the checkpoint.');
 }
-module.exports = { ISSUE, BRANCH, MARKER, PR_MARKER, CODEX, initialState, parseState, trustedPR, summarySignal, signalFor, transition, latestSignals, prepare, finish };
+module.exports = { ISSUE, BRANCH, MARKER, PR_MARKER, CODEX, initialState, parseState, trustedPR, summarySignal, signalFor, transition, latestSignals, summarizeExecution, prepare, finish };

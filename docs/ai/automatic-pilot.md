@@ -62,6 +62,21 @@ agent mistake. No model transcript/artifact or full tool output is published.
 
 ## Failure and recovery
 
+The first live run authenticated successfully but reported five tool permission
+denials and produced no remote branch/PR. Use working-directory-rooted
+`Edit(/scripts/...)` rules in the SDK; `Edit` governs both Edit and Write calls,
+while a path-qualified `Write(...)` rule has no effect. Keep the same four-file
+scope. Only aggregate denial counts and known tool names are recorded, never
+tool arguments, model text, secrets or transcripts.
+
+After a separately reviewed controller fix, the owner may post exactly
+`@claude /applyfirst-pilot-recover` on issue #7. It works only for a blocked initial
+build with no recorded head, no open pilot PR, no remote pilot branch, and a
+completed prior run. Each recovery consumes one of the existing two repair slots;
+it preserves previous run links and consumed events. It cannot reset the budget
+or start another builder while one is active. Replaying the original starter is
+still a no-op.
+
 The workflow fails visibly and records a blocker when the builder fails or leaves
 no in-scope PR. A repair that leaves the same SHA is explicitly blocked and keeps
 its earlier CI/review evidence. A workflow-wide timeout may leave `building`/`repairing` in the
@@ -93,3 +108,4 @@ Sources checked December 29, 2026:
 - https://github.com/anthropics/claude-code-action/blob/main/docs/setup.md
 - https://github.com/anthropics/claude-code-action/blob/main/docs/security.md
 - https://learn.chatgpt.com/docs/third-party/github
+- https://code.claude.com/docs/en/agent-sdk/permissions#path-patterns-in-rules
