@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
 
 const cwd = fileURLToPath(new URL('../', import.meta.url));
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const checks = [
+  [process.execPath, ['--test', 'scripts/test-agent-pilot.mjs']],
   [npm, ['run', 'build']],
   [npm, ['run', 'watch:program-candidates:test']],
   [process.execPath, ['scripts/test-research-review.mjs']],
@@ -11,6 +13,9 @@ const checks = [
   [npm, ['run', 'watch:confirmed:test']],
   [npm, ['run', 'research:intake:test']],
 ];
+if (existsSync(new URL('./test-research-intake-cli.mjs', import.meta.url))) {
+  checks.push([process.execPath, ['--test', 'scripts/test-research-intake-cli.mjs']]);
+}
 
 // No deploy, remote database, live source fetch or delivery commands belong here.
 for (const [command, args] of checks) {
