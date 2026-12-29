@@ -1,5 +1,6 @@
+import AutomationHealth from './AutomationHealth';
 import ManualSourceVerification from './ManualSourceVerification';
-import { usableDeadline } from './application-deadlines.js';
+import { usableDeadline, pastApplicationDate } from './application-deadlines.js';
 import { manualSourceReview } from './source-review-notes.js';
 import { Activity, AdminTools } from './AdminOperations';
 import { parseProgramIds, eventTime } from './admin-operations';
@@ -10,7 +11,7 @@ import { failureLabels } from './source-health';
 import AlertPreview from './AlertPreview';
 import { buildReviewInbox, filterInbox, reviewTypes, loadReviewPages, sourceDecisions } from './review-inbox';
 import { mountVerification } from './verification';
-import { WelcomeSetup, WelcomeComplete, WatchEmailPrompt } from './WelcomeSetup';
+import { WelcomeSetup, WelcomeComplete, WatchEmailPrompt, ProgramsGuide } from './WelcomeSetup';
 import InvitationOutreach, { AlertReminderOutreach } from './InvitationOutreach';
 import BetaOverview from './BetaOverview';
 import BetaEngagement from './BetaEngagement';
@@ -20,14 +21,18 @@ import { createRoot } from 'react-dom/client';
 import { akunaSessions, confirmationKey, timingConfirmationKey } from './confirmed-watch.js';
 import { exploreId, exploreKey, exploreCycle } from './explore.js';
 import { canOfferWatchEmail, programNotice, timingDescription } from './notification-status.js';
-import { matchProgramToFocus } from '../workers/proactive-delivery.js';
+import { forYouPrograms, matchesFocus } from './for-you.js';
 import './styles.css';
-import { FocusCenter, ProgramPane, useMobileDetails } from './StudentPanels';
+import { AlertsCenter, FocusEditor, ProgramPane, useMobileDetails, EmailBell } from './StudentPanels';
 import ProgramFilters from './ProgramFilters';
-import { defaultFilters, matchesAdvanced, matchesYear } from './program-filters';
+import { defaultFilters, matchesAdvanced } from './program-filters';
 import './review-inbox.css';
-import programsScreenshot from '../docs/assets/screenshots/applyfirst-programs-desktop.png';
-import programStatusMixScreenshot from '../docs/assets/screenshots/applyfirst-program-status-mix-desktop.png';
+import './student-design.css';
+import './programs-header.css';
+import WaitlistPanel, { Mailbox } from './WaitlistPanel';
+import { featuredPrograms } from './featured-programs.js';
+import { HomeDemo, HomeSteps } from './HomeDemo';
+import './landing-design.css';
 import { reportClientIssue } from './client-observability';
 import { fetchJson, postJson, postProductEvent } from './http';
 import {
@@ -45,7 +50,7 @@ import {
   saveProgramWatch,
 } from './workspace-api';
 import { createSourceAnalysis, getSourceReviewDecision } from './monitoring';
-import { getOpportunityDiscoveryScope, isCoreOpportunity } from './opportunity-scope';
+import { isCoreOpportunity } from './opportunity-scope';
 import { getPublicOpportunityStatusUpdate } from './public-opportunity-status';
 import {
   confidenceLabels,
@@ -148,7 +153,7 @@ const coreCategoryOptions = filterOptions.categories.filter((category) =>
   opportunities.some((opportunity) => opportunity.category === category && isCoreOpportunity(opportunity)),
 );
 const librarySortOptions = [
-  { value: 'actSoon', label: 'Act Soon' },
+  { value: 'actSoon', label: 'Act soon' },
   { value: 'recentlyVerified', label: 'Recently Verified' },
   { value: 'alphabetical', label: 'A-Z' },
 ];
@@ -160,7 +165,6 @@ const opportunityStatusSortOrder = {
   closed: 4,
   verifyManually: 5,
 };
-const coreOpportunities = opportunities.filter(isCoreOpportunity);
 
 function inferClassYearPreference(value = '') {
   const normalizedValue = value.toLowerCase();
@@ -385,27 +389,6 @@ const testerSegmentOptions = [
   { value: 'independent_waitlist', label: 'Independent / Waitlist' },
   { value: 'other', label: 'Other Beta Group' },
 ];
-
-const landingExampleProgramIds = [
-  'seo-tech-developer-core',
-  'akuna-trading-sneak-peek-2027-may',
-  'claude-corps-2027',
-];
-
-const landingExamplePresentationById = {
-  'seo-tech-developer-core': {
-    stage: 'Underclassman',
-    summary: 'Sophomores build coding and interview skills through virtual training and a summer residency.',
-  },
-  'akuna-trading-sneak-peek-2027-may': {
-    stage: 'College',
-    summary: 'Explore options trading in Chicago. Akuna covers travel and housing for selected participants.',
-  },
-  'claude-corps-2027': {
-    stage: 'New Grad / Early Career',
-    summary: 'Spend a year helping nonprofits use AI in a paid, full-time fellowship.',
-  },
-};
 
 const hostQualifiedTitleIds = new Set([
   'palantir-american-tech-fellowship',
@@ -807,19 +790,16 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   const activeContributionEndpoint = cleanCaptureMode ? '' : contributionEndpoint;
   const activeAlertEndpoint = cleanCaptureMode ? '' : alertEndpoint;
   const activeWatchEndpoint = cleanCaptureMode ? '' : watchEndpoint;
+  const [editingPrefs, setEditingPrefs] = useState(false);
   const [activeView, setActiveView] = useState(() => firstInvitation ? 'alerts' : getInitialView());
   const [hasAccess, setHasAccess] = useState(Boolean(linkSession) || cleanCaptureMode);
   const [activeAccessCode, setActiveAccessCode] = useState(linkSession);
   const [query, setQuery] = useState(() => getInitialSearchQuery());
-  const [discoveryScope, setDiscoveryScope] = useState(() => {
-    const target = getInitialSelectedId();
-    return target && !coreOpportunities.some(item => item.id === target) ? 'all' : 'core';
-  });
-  const [advanced, setAdvanced] = useState(defaultFilters);
-  const [classYear, setClassYear] = useState('all');
-  const [status, setStatus] = useState('all');
+  const [requestedScope, setDiscoveryScope] = useState(() => getInitialSelectedId() || getInitialSearchQuery() ? 'all' : null);
+  const [programFilters, setProgramFilters] = useState(defaultFilters);
   const [libraryScope, setLibraryScope] = useState('all');
   const [sortMode, setSortMode] = useState('actSoon');
+  const [publicEmailPaused, setPublicEmailPaused] = useState(null);
   const [liveProgramStatuses, setLiveProgramStatuses] = useState({});
   const [liveProgramStatusState, setLiveProgramStatusState] = useState('loading');
   const [selectedId, setSelectedId] = useState(() => getInitialSelectedId());
@@ -963,7 +943,12 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   const [watchConfirmations, setConfirmedWatches] = useState({});
   const confirmedWatches = { ...watchConfirmations, [exploreId]:
     Boolean(exploreKey(alertPrefs.classYear)) && watchConfirmations[exploreId] === alertPrefs.classYear };
-  const [lastSavedId, setLastSavedId] = useState(null);
+  const [bookmarkFeedback, setBookmarkFeedback] = useState(null);
+  useEffect(() => {
+    if (!bookmarkFeedback) return;
+    const timer = setTimeout(() => setBookmarkFeedback(null), 2400);
+    return () => clearTimeout(timer);
+  }, [bookmarkFeedback]);
   const [workspaceSyncState, setWorkspaceSyncState] = useState('idle');
   const [workspaceSyncError, setWorkspaceSyncError] = useState('');
   const [workspaceRetryKey, setWorkspaceRetryKey] = useState(0);
@@ -1038,12 +1023,17 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
           liveProgramStatusState,
         );
 
-        return {
+        const record = {
           ...opportunity,
           ...(liveUpdate ?? {}),
           ...(verificationEdits[opportunity.id] ?? {}),
           hasLocalVerificationEdit: Boolean(verificationEdits[opportunity.id]),
         };
+        if (['open','deadlineSoon'].includes(record.status) && pastApplicationDate(record)) {
+          return { ...record, status:'verifyManually', confidence:'needsReview',
+            actionLabel:'Check official source', pastDeadline:true };
+        }
+        return record;
       }),
     [liveProgramStatusState, liveProgramStatuses, verificationEdits],
   );
@@ -1057,12 +1047,13 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
 
     let cancelled = false;
 
+    let requestId = 0;
     const refreshLibraryStatus = () => {
+      const current = ++requestId;
       fetchJson(`${workerBaseUrl}/library/status`)
         .then((payload) => {
-          if (cancelled || !Array.isArray(payload.programs)) {
-            return;
-          }
+          if (cancelled || current !== requestId) return;
+          if (!Array.isArray(payload?.programs)) throw new Error('Invalid status feed');
 
           setLiveProgramStatuses(
             Object.fromEntries(
@@ -1071,9 +1062,12 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
                 .map((program) => [program.programId, program]),
             ),
           );
+          setPublicEmailPaused(typeof payload.opportunityEmailPaused === 'boolean' ? payload.opportunityEmailPaused : null);
           setLiveProgramStatusState('loaded');
         })
         .catch(() => {
+          if (cancelled || current !== requestId) return;
+          setPublicEmailPaused(null);
           setLiveProgramStatuses({});
           setLiveProgramStatusState('unavailable');
         });
@@ -1116,20 +1110,27 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     }), {}),
     [applicationAttempts],
   );
-  const activeSavedIdSet = useMemo(() => new Set(savedIds), [savedIds]);
+  const availableIds = useMemo(() => new Set(opportunityRecords.map(item=>item.id)),[opportunityRecords]);
+  const activeSavedIdSet = useMemo(() => new Set(savedIds.filter(id=>availableIds.has(id))), [savedIds,availableIds]);
   const historyProgramIdSet = useMemo(
-    () => new Set(applicationAttempts.map((attempt) => attempt.programId)),
-    [applicationAttempts],
+    () => new Set(applicationAttempts.map((attempt) => attempt.programId).filter(id=>availableIds.has(id))),
+    [applicationAttempts,availableIds],
   );
   const activeWatchIntentIdSet = useMemo(
     () => new Set(watchIntentProgramIds),
     [watchIntentProgramIds],
   );
 
+  const hasFocus = Boolean(alertPrefs.classYear && alertPrefs.roleTrack);
+  const discoveryScope = requestedScope ?? (hasFocus ? 'personal' : 'all');
+  const personalized = libraryScope === 'all' && discoveryScope === 'personal';
+  const suggestions = useMemo(() => forYouPrograms(opportunityRecords, alertPrefs, programEvidence, emailStatus?.classConflicts),
+    [opportunityRecords, alertPrefs, programEvidence, emailStatus?.classConflicts]);
+  const libraryRecords = personalized ? suggestions : opportunityRecords;
   const baseResults = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
 
-    return opportunityRecords.filter((opportunity) => {
+    return libraryRecords.filter((opportunity) => {
       const searchText = normalizedQuery && [
         opportunity.name,
         opportunity.organization,
@@ -1153,19 +1154,16 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
 
       return (
         (!normalizedQuery || searchText.includes(normalizedQuery)) &&
-        (libraryScope !== 'all' || discoveryScope === 'all' || getOpportunityDiscoveryScope(opportunity) === 'core') &&
         (libraryScope === 'all' ||
           (libraryScope === 'saved' && activeSavedIdSet.has(opportunity.id)) ||
-          (libraryScope === 'history' && historyProgramIdSet.has(opportunity.id))) &&
-        matchesYear(opportunity, classYear) &&
-        (status === 'all' || opportunity.status === status)
+          (libraryScope === 'history' && historyProgramIdSet.has(opportunity.id)))
       );
     });
-  }, [activeSavedIdSet, classYear, discoveryScope, historyProgramIdSet, libraryScope, opportunityRecords, query, status]);
+  }, [activeSavedIdSet, historyProgramIdSet, libraryScope, libraryRecords, query]);
 
   const filtered = useMemo(
-    () => baseResults.filter(item => matchesAdvanced(item, advanced, showInternalTools)),
-    [baseResults, advanced, showInternalTools],
+    () => baseResults.filter(item => matchesAdvanced(item, programFilters, showInternalTools)),
+    [baseResults, programFilters, showInternalTools],
   );
 
   const sortedFiltered = useMemo(
@@ -1182,18 +1180,24 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   }, [watchOffer, selectedOpportunity?.id, activeView, emailStatus?.active, hasAccess]);
   const activeSavedIds = [...activeSavedIdSet];
   const savedOpportunities = opportunityRecords.filter((item) => activeSavedIdSet.has(item.id));
+  const noticeFor = item => {
+    if (previewFocus) return { label: 'Local preview', text: 'Email is disabled in this preview.' };
+    const notice = programNotice(item, emailStatus, activeWatchIntentIdSet.has(item.id),
+      confirmedWatches[item.id], programEvidence[item.id], applicationAttemptsByProgram[item.id]);
+    if (notice.covered && [programWatchState, programEvidenceState, applicationAttemptsState].some(state => state !== 'loaded')) {
+      const unavailable = [programEvidenceState, applicationAttemptsState].includes('unavailable');
+      return { label: unavailable ? 'Eligibility unavailable' : 'Checking eligibility',
+        text: unavailable ? 'Refresh to retry the eligibility check.' : 'Checking your eligibility and application history.' };
+    }
+    return notice;
+  };
   const watchIntentOpportunities = opportunityRecords.filter(item => activeWatchIntentIdSet.has(item.id))
-    .map(item => ({ ...item, notice: programNotice(item, emailStatus, true, confirmedWatches[item.id],
-      programEvidence[item.id], applicationAttemptsByProgram[item.id]) }));
+    .map(item => ({ ...item, notice: noticeFor(item) }));
   const focusMatches = React.useCallback(prefs =>
       opportunityRecords.filter((opportunity) => {
         if (activeWatchIntentIdSet.has(opportunity.id) || opportunity.deliveryEnabled === false ||
             opportunity.requiresConfirmation || emailStatus?.watchOnlyIds?.includes(opportunity.id)) return false;
-        return matchProgramToFocus(prefs, {
-          classYears: opportunity.classYears,
-          roleTracks: getOpportunityTracks(opportunity),
-          priority: getMonitorSignal(opportunity).priority,
-        }).matches;
+        return matchesFocus(prefs, opportunity);
       }),
     [opportunityRecords, activeWatchIntentIdSet, emailStatus],
   );
@@ -1206,28 +1210,10 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   const verifiedCount = opportunityRecords.filter((item) => item.confidence === 'high').length;
   const readinessPercent = Math.min(Math.round((opportunityRecords.length / phaseOneTarget) * 100), 100);
   const alertableCount = opportunityRecords.filter((item) => getMonitoringReadiness(item).alertable).length;
-  const visibleLibraryRecords = discoveryScope === 'core'
-    ? opportunityRecords.filter(isCoreOpportunity)
-    : opportunityRecords;
-  const visibleLibraryVerifiedCount = visibleLibraryRecords.filter((item) => item.confidence === 'high').length;
-  const visibleReadySoonCount = visibleLibraryRecords.filter((item) =>
-    ['open', 'expectedSoon', 'deadlineSoon'].includes(item.status),
-  ).length;
   const showReviewToolsToggle =
     showInternalTools ||
     isReviewToolsRequested();
 
-  const guideProgress = {
-    ...onboardingProgress,
-    saved: onboardingProgress.saved || savedIds.length > 0,
-    focused:
-      onboardingProgress.focused ||
-      [alertPrefs.classYear, alertPrefs.roleTrack, alertPrefs.sendTiming].every(Boolean),
-    alerted: emailStatus?.active === true,
-    improved: onboardingProgress.improved || studentContributions.length > 0,
-  };
-  const onboardingComplete = ['focused', 'alerted', 'browsed', 'saved'].every((step) => guideProgress[step]);
-  const showFirstSessionGuide = !onboardingProgress.dismissed && !onboardingComplete;
   const canSyncWorkspace = hasAccess && isWorkspaceInviteCode(activeAccessCode) && Boolean(getWorkerBaseUrl(activeWatchEndpoint));
   const mutationTracking = (programId) => {
     const delivery = deliveryEntryContextRef.current;
@@ -1353,6 +1339,21 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   }, [cleanCaptureMode, waitlistIntent]);
 
   useEffect(() => {
+    if (hasAccess || !waitlistIntent?.confirmationRef || waitlistIntent.captureStatus !== 'Confirmation Email Sent') return;
+    function syncConfirmedSignup(event) {
+      if (event.key !== waitlistStorageKey || !event.newValue) return;
+      try {
+        const next = JSON.parse(event.newValue);
+        if (next?.confirmationRef === waitlistIntent.confirmationRef && next.captureStatus === 'Email Confirmed') {
+          setWaitlistIntent(next);
+        }
+      } catch { /* Ignore malformed browser data. */ }
+    }
+    window.addEventListener('storage', syncConfirmedSignup);
+    return () => window.removeEventListener('storage', syncConfirmedSignup);
+  }, [hasAccess, waitlistIntent]);
+
+  useEffect(() => {
     if (cleanCaptureMode) {
       return;
     }
@@ -1464,16 +1465,12 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     };
   }, [activeAccessCode, activeWatchEndpoint, cleanCaptureMode, hasAccess, workspaceRetryKey]);
 
+  const readiness = !cleanCaptureMode && canSyncWorkspace
+    ? watchReadiness(workspaceSyncState) : 'unavailable';
+  const canLoadWatches = readiness === 'ready';
+  // Keep requests alive across the idle to loading transition and ordinary workspace saves.
   useEffect(() => {
-    if (
-      cleanCaptureMode ||
-      !canSyncWorkspace ||
-      !['loaded', 'synced'].includes(workspaceSyncState) ||
-      programEvidenceState !== 'idle'
-    ) {
-      return;
-    }
-
+    if (!canLoadWatches) return;
     let cancelled = false;
     setProgramEvidenceState('loading');
     readWorkspaceData(`${getWorkerBaseUrl(activeWatchEndpoint)}/analytics/program-evidence`, activeAccessCode)
@@ -1494,18 +1491,10 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     return () => {
       cancelled = true;
     };
-  }, [activeAccessCode, activeWatchEndpoint, canSyncWorkspace, cleanCaptureMode, programEvidenceState, workspaceSyncState]);
+  }, [activeAccessCode, activeWatchEndpoint, canLoadWatches]);
 
   useEffect(() => {
-    if (
-      cleanCaptureMode ||
-      !canSyncWorkspace ||
-      !['loaded', 'synced'].includes(workspaceSyncState) ||
-      applicationAttemptsState !== 'idle'
-    ) {
-      return;
-    }
-
+    if (!canLoadWatches) return;
     let cancelled = false;
     setApplicationAttemptsState('loading');
     readWorkspaceData(`${getWorkerBaseUrl(activeWatchEndpoint)}/analytics/application-attempts`, activeAccessCode)
@@ -1524,18 +1513,8 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     return () => {
       cancelled = true;
     };
-  }, [
-    activeAccessCode,
-    activeWatchEndpoint,
-    applicationAttemptsState,
-    canSyncWorkspace,
-    cleanCaptureMode,
-    workspaceSyncState,
-  ]);
+  }, [activeAccessCode, activeWatchEndpoint, canLoadWatches]);
 
-  const readiness = !cleanCaptureMode && canSyncWorkspace
-    ? watchReadiness(workspaceSyncState) : 'unavailable';
-  const canLoadWatches = readiness === 'ready';
   const checkingWatches = readiness === 'pending' ||
     (canLoadWatches && ['idle', 'loading'].includes(programWatchState));
   useEffect(() => {
@@ -1776,13 +1755,6 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     );
   };
 
-  const browseProgramsFromGuide = () => {
-    markOnboardingStep('browsed');
-    window.requestAnimationFrame(() => {
-      document.getElementById('library')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-  };
-
   const saveBetaAlertSetup = (setup) => {
     if (setup.alertRevision) {
       acceptedAlertRevision.current = setup.alertRevision;
@@ -1864,23 +1836,21 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
 
   const clearFilters = () => {
     setQuery('');
-    setAdvanced(defaultFilters);
-    setClassYear('all');
-    setStatus('all');
+    setProgramFilters(defaultFilters);
   };
 
   const openLibrary = (scope) => {
     setLibraryScope('all');
     setDiscoveryScope(scope);
-    if (scope === 'core' && advanced.category !== 'all' && !coreCategoryOptions.includes(advanced.category)) {
-      setAdvanced({ ...advanced, category: 'all' });
+    if (scope === 'personal' && programFilters.category !== 'all' && !coreCategoryOptions.includes(programFilters.category)) {
+      setProgramFilters({ ...programFilters, category: 'all' });
     }
   };
 
   const focusOpportunity = (id) => {
     clearFilters();
     setLibraryScope('all');
-    setDiscoveryScope(isCoreOpportunity(opportunityRecords.find(item => item.id === id)) ? 'core' : 'all');
+    setDiscoveryScope('all');
     setSortMode('actSoon');
     setActiveView('monitor');
     selectOpportunity(id);
@@ -1888,7 +1858,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   };
 
   const selectOpportunity = (id) => {
-    setLastSavedId(null);
+    setBookmarkFeedback(null);
     details.show(id);
     setSelectedId(id);
     markOnboardingStep('browsed');
@@ -1907,7 +1877,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     if (!alreadySaved) {
       markOnboardingStep('saved');
     }
-    setLastSavedId(alreadySaved ? null : id);
+    setBookmarkFeedback({ id, message: alreadySaved ? 'Removed from Saved. Alerts unchanged.' : 'Added to Saved.' });
 
     setSavedIds((currentIds) => {
       const currentlySaved = currentIds.includes(id);
@@ -1923,7 +1893,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
         return false;
       }
       if (akunaSessions.some(session => session !== id && activeWatchIntentIdSet.has(session))) {
-        window.alert('Stop watching your other 2027 Akuna Sneak Peek session before choosing this one.');
+        window.alert('Stop following your other 2027 Akuna Sneak Peek session before choosing this one.');
         return false;
       }
     }
@@ -1936,7 +1906,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       }
     }
     if (watching && id === exploreId && !eligibilityKey) {
-      if (window.confirm('Explore requires Freshman or Sophomore in the term before the internship. Open My Focus to review your class year? Your saved programs and Watches will stay in place.')) {
+      if (window.confirm('Explore requires Freshman or Sophomore in the term before the internship. Open Alerts to review your class year? Your bookmarks and followed programs will stay in place.')) {
         setActiveView('alerts');
         window.scrollTo({ top: 0, behavior: 'instant' });
       }
@@ -1944,7 +1914,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     }
     if (eligibilityKey) {
       if (!canSyncWorkspace) {
-        window.alert('Sign in with your access code to confirm eligibility and watch this program.');
+        window.alert('Sign in with your access code to confirm eligibility and follow this program.');
         return false;
       }
       const terms = [opportunity.name, id === exploreId && `${exploreCycle} · US · ${alertPrefs.classYear} only. Alerts require a verified opening for this track.`, opportunity.eligibilitySummary, opportunity.location,
@@ -2285,9 +2255,10 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   if (!hasAccess) {
     return (
       <LandingPage
-        alertPrefs={alertPrefs}
         alertStrategy={alertStrategy}
         opportunities={opportunityRecords}
+        paused={publicEmailPaused}
+        feed={liveProgramStatuses}
         waitlistIntent={waitlistIntent}
         waitlistEndpoint={activeWaitlistEndpoint}
         watchEndpoint={activeWatchEndpoint}
@@ -2310,7 +2281,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   const reviewNotice = syncReview && (
     <section className="workspace-sync-alert workspace-review" role="alert">
       <div>
-        <strong>Focus settings changed on another device</strong>
+        <strong>Preferences changed on another device</strong>
         <span>We kept the latest settings where edits overlapped. Review them before updating email alerts.</span>
         {Object.entries(syncReview.conflicts).map(([field, value]) => (
           <span key={field}>{({ classYear: 'Class year', roleTrack: 'Interest', priority: 'Priority', sendTiming: 'Timing' })[field] || field}
@@ -2329,6 +2300,14 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
     workspaceRevision: workspaceBase.current?.revision,
     onConflict: () => { setRefreshWorkspace(true); refreshWatches(); },
   };
+  const allowEdit = !activeWatchEndpoint || Boolean(focusSync.revision);
+  const editPreferences = () => setEditingPrefs(true);
+  const automatic = activeView !== 'alerts' || checkingWatches || !emailStatus ||
+    (emailStatus.active && (programEvidenceState !== 'loaded' || applicationAttemptsState !== 'loaded'))
+    ? null : !emailStatus.active ? 0 : opportunityRecords.filter(item =>
+      !activeWatchIntentIdSet.has(item.id) && emailStatus.focusIds.includes(item.id) &&
+      programNotice(item, emailStatus, false, false, programEvidence[item.id], applicationAttemptsByProgram[item.id]).covered
+    ).length;
   const finishWelcome = (browseWithoutAlerts = false) => {
     setOnboardingProgress(current => ({ ...current, welcomePending: false, dismissed: true, browseWithoutAlerts }));
     setActiveView('monitor');
@@ -2343,7 +2322,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
       <main className="welcome-page">
         {reviewNotice}
         {welcomeComplete ? (
-          <WelcomeComplete email={betaAlertSetup.email} timing={sendTimingLabels[betaAlertSetup.sendTiming]}
+          <WelcomeComplete paused={emailStatus?.opportunityEmailPaused} email={betaAlertSetup.email} timing={sendTimingLabels[betaAlertSetup.sendTiming]}
             onExplore={() => setWelcomeComplete(false)} onExit={returnToLanding} />
         ) : (
           <BetaAlertSystem focusSync={focusSync}
@@ -2381,9 +2360,11 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
   }
 
   return (
-    <div className="app-shell">
+    <div className={activeView === 'monitor' ? 'app-shell programs-page' : activeView === 'alerts' ? 'app-shell alerts-page' : 'app-shell'}>
       {cleanCaptureMode && !previewFocus ? null : (
         <Header
+          emailBell={<EmailBell email={emailStatus} checking={checkingWatches} preview={!activeWatchEndpoint}
+            watches={watchIntentOpportunities.length} onManage={openEmailSettings} />}
           adminShortcut={adminShortcut}
           activeView={activeView}
           onViewChange={setActiveView}
@@ -2392,6 +2373,25 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
           onToggleInternalTools={() => setShowInternalTools((current) => !current)}
           onReturnToLanding={returnToLanding}
         />
+      )}
+      {editingPrefs && allowEdit && (
+        <div className="focus-center editor-host">
+          <FocusEditor key={alertRevision} initial={alertPrefs} timingLabels={sendTimingLabels}
+            close={() => setEditingPrefs(false)} renderSetup={(draft, setBusy) => (
+              <BetaAlertSystem focusSync={focusSync} emailStatus={emailStatus} checkingEmail={checkingWatches}
+                onRetry={refreshWatches} alertPrefs={draft} matches={focusMatches(draft)}
+                savedOpportunities={savedOpportunities} watchIntentOpportunities={watchIntentOpportunities}
+                betaAlertSetup={betaAlertSetup} setBusy={setBusy}
+                onSave={setup => {
+                  setAlertPrefs(draft);
+                  if (setup) saveBetaAlertSetup(setup);
+                  else markOnboardingStep('focused');
+                  setEditingPrefs(false);
+                }}
+                waitlistIntent={betaAlertSetup ? null : canSyncWorkspace ? signupPrefill : waitlistIntent}
+                captureEndpoint={activeAlertEndpoint} watchEndpoint={activeWatchEndpoint} accessCode={activeAccessCode} />
+            )} />
+        </div>
       )}
       <main className="workspace">
         {reviewNotice}
@@ -2414,27 +2414,12 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
             onAdminTokenChange={setMaintainerToken}
           />
         ) : activeView === 'alerts' ? (
-          <section className="settings-view student-alerts-view" aria-label="My Focus settings">
-            <AlertSetupPanel key={alertRevision} focusSync={focusSync}
-              emailStatus={emailStatus}
-              checkingEmail={checkingWatches}
-              onRetry={refreshWatches}
-              alertPrefs={alertPrefs}
-              setAlertPrefs={setAlertPrefs}
-              onFocusChange={() => markOnboardingStep('focused')}
-              focusMatches={focusMatches}
-              onProgram={focusOpportunity}
-              onBrowse={() => { clearFilters(); setLibraryScope('all'); setActiveView('monitor'); window.scrollTo(0, 0); }}
-              alertMatches={alertPreviewMatches}
-              savedOpportunities={savedOpportunities}
-              watchIntentOpportunities={watchIntentOpportunities}
-              betaAlertSetup={betaAlertSetup}
-              onBetaAlertSetupSave={saveBetaAlertSetup}
-              waitlistIntent={betaAlertSetup ? null : canSyncWorkspace ? signupPrefill : waitlistIntent}
-              alertEndpoint={activeAlertEndpoint}
-              watchEndpoint={activeWatchEndpoint}
-              accessCode={activeAccessCode}
-            />
+          <section className="settings-view student-alerts-view">
+            <AlertsCenter prefs={alertPrefs} timingLabels={sendTimingLabels} email={emailStatus}
+              checking={checkingWatches} preview={!activeWatchEndpoint} onRetry={refreshWatches}
+              automatic={automatic} watches={watchIntentOpportunities} onProgram={focusOpportunity}
+              edit={editPreferences} allowEdit={allowEdit}
+              onBrowse={() => { clearFilters(); openLibrary('all'); setActiveView('monitor'); window.scrollTo(0, 0); }} />
           </section>
         ) : activeView === 'contribute' ? (
           <ContributeView
@@ -2445,49 +2430,70 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
           />
         ) : (
           <section className="opportunity-library-view" aria-label="ApplyFirst opportunity library">
-            <section className="library-summary" aria-label="ApplyFirst overview">
-              <div className="library-summary-copy">
-                <span>Opportunity Library</span>
-                <h1 className="page-hero-title">
-                  <span className="headline-line">Selective Programs</span>
-                  <span className="headline-line headline-highlight">Worth Tracking Early.</span>
-                </h1>
-                <p>Review fellowships, discovery programs, winternships, and distinctive career-launch paths behind your alerts.</p>
-                <ProgramFilters
-                  query={query} onSearch={value => {
-                    setQuery(value);
-                    if (value.trim()) markOnboardingStep('browsed');
-                  }}
-                  classYear={classYear} setClassYear={setClassYear} status={status} setStatus={setStatus}
-                  internal={showInternalTools} filters={advanced} onApply={setAdvanced} onClear={clearFilters}
-                  baseResults={baseResults}
-                  categories={libraryScope === 'all' && discoveryScope === 'core' ? coreCategoryOptions : filterOptions.categories}
-                />
+            {!details.open && bookmarkFeedback && <div className="bookmark-feedback" role="status">{bookmarkFeedback.message}</div>}
+            <section className="programs-header" aria-label="Program search">
+              <div className="programs-title">
+                <h1>Programs <span role="status">{filtered.length}<span className="sr-only"> results</span></span></h1>
+                <ProgramsGuide onFocus={openEmailSettings} />
               </div>
-              <aside className="library-stats" aria-label="Current library status">
-                <div className="library-stat-heading">
-                  <span>Library Snapshot</span>
-                  <p>Beta Library</p>
+              <div className="programs-nav">
+                <div className="result-view-switch" role="group" aria-label="Program list view">
+                  {['personal', 'all'].map(scope => {
+                    const selected = libraryScope === 'all' && discoveryScope === scope;
+                    return (
+                      <button key={scope} type="button" className={selected ? 'active' : ''}
+                        aria-pressed={selected} onClick={() => openLibrary(scope)}>
+                        {scope === 'personal' ? 'For you' : 'All programs'}
+                      </button>
+                    );
+                  })}
+                  <button
+                    className={libraryScope === 'saved' ? 'active' : ''}
+                    type="button"
+                    aria-pressed={libraryScope === 'saved'}
+                    onClick={() => setLibraryScope('saved')}
+                  >
+                    Saved
+                    <span>{activeSavedIds.length}</span>
+                  </button>
+                  <button
+                    className={libraryScope === 'history' ? 'active' : ''}
+                    type="button"
+                    aria-pressed={libraryScope === 'history'}
+                    onClick={() => setLibraryScope('history')}
+                  >
+                    History
+                    <span>{historyProgramIdSet.size}</span>
+                  </button>
                 </div>
-                <dl className="library-stat-grid">
-                  <div>
-                    <dt>{visibleLibraryRecords.length}</dt>
-                    <dd>{discoveryScope === 'core' ? 'Core Programs' : 'All Programs'}</dd>
-                  </div>
-                  <div>
-                    <dt>{visibleReadySoonCount}</dt>
-                    <dd>Ready Soon</dd>
-                  </div>
-                  <div>
-                    <dt>{activeSavedIds.length}</dt>
-                    <dd>Saved By You</dd>
-                  </div>
-                  <div>
-                    <dt>{visibleLibraryVerifiedCount}</dt>
-                    <dd>Source Confirmed</dd>
-                  </div>
-                </dl>
-              </aside>
+                <label className="library-sort-control" data-custom={sortMode !== 'actSoon'}>
+                  <span className="sr-only">Sort programs</span>
+                  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4"/>
+                  </svg>
+                  <select value={sortMode} onChange={(event) => setSortMode(event.target.value)}>
+                    {librarySortOptions.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <ProgramFilters
+                query={query} onSearch={value => {
+                  setQuery(value);
+                  if (value.trim()) markOnboardingStep('browsed');
+                }}
+                internal={showInternalTools} filters={programFilters} onApply={setProgramFilters} onClear={clearFilters}
+                baseResults={baseResults}
+                categories={personalized ? coreCategoryOptions : filterOptions.categories} />
+              {personalized && hasFocus && (
+                <div className="focus-context">
+                  <span>Based on <strong>{alertPrefs.classYear === 'all' ? 'All class years' : alertPrefs.classYear}</strong>
+                    {' · '}<strong>{alertPrefs.roleTrack === 'all' ? 'All interests' : alertPrefs.roleTrack}</strong>
+                    {priorityLabels[alertPrefs.priority] && ' · ' + priorityLabels[alertPrefs.priority]}</span>
+                  <button type="button" disabled={!allowEdit} aria-haspopup="dialog" onClick={editPreferences}>Edit preferences</button>
+                </div>
+              )}
             </section>
 
             {reminderPrograms.length > 0 && (
@@ -2502,66 +2508,10 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
                   document.querySelector('.hero-search input')?.focus({ preventScroll: true });
                 }} />
             )}
-            {showFirstSessionGuide ? (
-              <FirstSessionGuide
-                progress={guideProgress}
-                savedCount={activeSavedIds.length}
-                onBrowse={browseProgramsFromGuide}
-                onFocusSetup={openEmailSettings}
-                onDismiss={() => markOnboardingStep('dismissed')}
-              />
-            ) : null}
 
             {showInternalTools ? <VerificationQueuePanel queueItems={verificationQueueItems} onSelect={focusOpportunity} /> : null}
 
             <section className="library-workspace" id="library" aria-label="Opportunity library workspace">
-              <div className="board-toolbar">
-                <div>
-                  <span>{libraryScope === 'saved' ? 'Saved Programs' : libraryScope === 'history' ? 'Application History' : 'Library Results'}</span>
-                  <strong aria-live="polite">{filtered.length} {filtered.length === 1 ? 'program' : 'programs'}</strong>
-                </div>
-                <div className="board-toolbar-actions">
-                  <label className="library-sort-control">
-                    <span className="sr-only">Sort Programs</span>
-                    <select value={sortMode} onChange={(event) => setSortMode(event.target.value)}>
-                      {librarySortOptions.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="result-view-switch" aria-label="Program list view">
-                    {['core', 'all'].map(scope => {
-                      const selected = libraryScope === 'all' && discoveryScope === scope;
-                      return (
-                        <button key={scope} type="button" className={selected ? 'active' : ''}
-                          aria-pressed={selected} onClick={() => openLibrary(scope)}>
-                          {scope === 'core' ? 'Core' : 'All programs'}
-                        </button>
-                      );
-                    })}
-                    <button
-                      className={libraryScope === 'saved' ? 'active' : ''}
-                      type="button"
-                      aria-pressed={libraryScope === 'saved'}
-                      onClick={() => setLibraryScope('saved')}
-                      disabled={!activeSavedIds.length && libraryScope !== 'saved'}
-                    >
-                      Saved
-                      <span>{activeSavedIds.length}</span>
-                    </button>
-                    <button
-                      className={libraryScope === 'history' ? 'active' : ''}
-                      type="button"
-                      aria-pressed={libraryScope === 'history'}
-                      onClick={() => setLibraryScope('history')}
-                      disabled={!historyProgramIdSet.size && libraryScope !== 'history'}
-                    >
-                      History
-                      <span>{historyProgramIdSet.size}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
               <section className="results-board">
                 <div className="record-table" role="list">
                   {sortedFiltered.length ? (
@@ -2571,6 +2521,18 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
                           opportunity={opportunity}
                           selected={selectedOpportunity?.id === opportunity.id}
                           saved={savedIds.includes(opportunity.id)}
+                          focusTrack={personalized ? alertPrefs.roleTrack : null}
+                          checkEligibility={personalized && (opportunity.requiresConfirmation ||
+                            programEvidence[opportunity.id]?.relevance === 'eligibility_unclear' ||
+                            emailStatus?.watchOnlyIds?.includes(opportunity.id))}
+                          history={libraryScope==='history'}
+                          alerts={libraryScope === 'saved' && (
+                            <SavedAlerts following={activeWatchIntentIdSet.has(opportunity.id)} notice={noticeFor(opportunity)}
+                              state={checkingWatches ? 'loading' : watchMutationState[opportunity.id]}
+                              onToggle={() => setOpportunityWatching(opportunity.id, !activeWatchIntentIdSet.has(opportunity.id))}
+                              onConfirm={() => setOpportunityWatching(opportunity.id, true)}
+                              onSetup={allowEdit ? editPreferences : openEmailSettings} />
+                          )}
                           progress={getProgramBoardState(
                             programEvidence[opportunity.id],
                             applicationAttemptsByProgram[opportunity.id],
@@ -2580,14 +2542,23 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
                         />
                     ))
                   ) : (
-                    <EmptyState />
+                    personalized && !suggestions.length ? (
+                      <div className="empty-state">
+                        <h3>{hasFocus ? 'No programs match your preferences yet' : 'Make this list yours'}</h3>
+                        <p>{hasFocus ? 'Review your preferences or explore the full library.'
+                          : 'Choose your class year and career interest. Email alerts are optional.'}</p>
+                        <button type="button" disabled={!allowEdit} aria-haspopup="dialog" onClick={editPreferences}>Edit preferences</button>
+                        <button type="button" onClick={() => { clearFilters(); openLibrary('all'); }}>Browse all programs</button>
+                      </div>
+                    ) : <EmptyState scope={libraryScope} saved={activeSavedIds.length} history={historyProgramIdSet.size}
+                      clear={clearFilters} browse={()=>{ clearFilters(); openLibrary('all'); }} />
                   )}
                 </div>
               </section>
 
               <ProgramPane mobile={details.mobile} open={details.open} onBack={details.back}>
                 <OpportunityDetail
-                  previewFocus={previewFocus}
+                  notice={selectedOpportunity && noticeFor(selectedOpportunity)}
                   offerEmailSetup={watchOffer && watchOffer.id === selectedOpportunity?.id &&
                     !betaAlertSetup && !onboardingProgress.alerted && !syncReview &&
                     canOfferWatchEmail(selectedOpportunity, emailStatus, confirmedWatches[watchOffer.id],
@@ -2598,12 +2569,10 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
                     window.scrollTo({ top: 0, behavior: 'instant' });
                   }}
                   onDismissEmail={dismissWatchOffer}
-                  emailStatus={emailStatus}
                   onEmailSettings={openEmailSettings}
                   opportunity={selectedOpportunity}
                   saved={selectedOpportunity ? savedIds.includes(selectedOpportunity.id) : false}
                   watched={selectedOpportunity ? activeWatchIntentIdSet.has(selectedOpportunity.id) : false}
-                  confirmed={confirmedWatches[selectedOpportunity?.id]}
                   onConfirm={() => setOpportunityWatching(selectedOpportunity.id, true)}
                   watchMutationState={checkingWatches ? 'loading' : watchMutationState[selectedOpportunity?.id]}
                   onSave={() => selectedOpportunity && toggleSaved(selectedOpportunity.id)}
@@ -2611,9 +2580,7 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
                     selectedOpportunity.id,
                     !activeWatchIntentIdSet.has(selectedOpportunity.id),
                   )}
-                  justSaved={Boolean(
-                    selectedOpportunity && selectedOpportunity.id === lastSavedId && savedIds.includes(selectedOpportunity.id),
-                  )}
+                  bookmarkMessage={details.open && bookmarkFeedback?.message}
                   onOfficialSourceClick={() => {
                     if (selectedOpportunity) {
                       trackProductEvent('official_source_clicked', {
@@ -2673,9 +2640,10 @@ function App({ linkSession = '', onExit, onSignIn, signupEmail = '', firstInvita
 }
 
 function LandingPage({
-  alertPrefs,
   alertStrategy,
   opportunities: landingOpportunities,
+  feed,
+  paused,
   waitlistIntent,
   waitlistEndpoint,
   watchEndpoint,
@@ -2689,6 +2657,50 @@ function LandingPage({
   const [signupEmail, setSignupEmail] = useState('');
   const [accessError, setAccessError] = useState('');
   const [accessState, setAccessState] = useState('idle');
+
+  useEffect(() => {
+    if (waitlistConfirmationState || location.hash === '#waitlist') {
+      document.getElementById('waitlist')?.scrollIntoView();
+    }
+  }, [waitlistConfirmationState]);
+  const accessDialog = useRef(null);
+  const [accessTab, setAccessTab] = useState(null);
+  const [expiredInvite, setExpiredInvite] = useState(false);
+  const openAccess = (tab = 'email') => {
+    setAccessTab(tab);
+    accessDialog.current.showModal();
+  };
+  const accessOpen = accessTab !== null;
+  useEffect(() => {
+    if (accessOpen) accessDialog.current.querySelector('[role="tabpanel"]:not([hidden]) input')?.focus();
+  }, [accessOpen]);
+  useEffect(() => {
+    const showAccess = () => {
+      if (['#beta-access', '#recover'].includes(window.location.hash)) {
+        openAccess();
+      }
+    };
+    const showCode = event => {
+      setExpiredInvite(Boolean(event.detail?.expired));
+      openAccess('code');
+    };
+    window.addEventListener('open-invite-code', showCode);
+    window.addEventListener('hashchange', showAccess);
+    showAccess();
+    return () => {
+      window.removeEventListener('hashchange', showAccess);
+      window.removeEventListener('open-invite-code', showCode);
+    };
+  }, []);
+
+  function navigateTabs(event) {
+    const next = { Home: 'email', End: 'code', ArrowRight: accessTab === 'email' ? 'code' : 'email',
+      ArrowLeft: accessTab === 'email' ? 'code' : 'email' }[event.key];
+    if (!next) return;
+    event.preventDefault();
+    accessDialog.current.querySelector('#tab-' + next).click();
+    accessDialog.current.querySelector('#tab-' + next).focus();
+  }
 
   const submitInviteCode = async (event) => {
     event.preventDefault();
@@ -2730,101 +2742,109 @@ function LandingPage({
   };
 
   return (
-    <div className="landing-shell">
+    <div className="landing-shell af-home">
       <header className="landing-nav">
         <div className="brand" aria-label="ApplyFirst">
-          <ApplyFirstMark />
-          <span className="brand-copy">
-            <strong>ApplyFirst</strong>
-            <em>Career-launch programs, tracked early.</em>
-          </span>
+          <ApplyFirstMark /><strong>ApplyFirst</strong>
         </div>
+        <nav aria-label="Account access">
+          <button type="button" className="af-login" aria-haspopup="dialog" onClick={() => openAccess()}>Sign in</button>
+          <a className="af-join" href="#waitlist">Join waitlist</a>
+        </nav>
       </header>
-
       <main className="landing-main">
-        <section className="landing-hero" aria-label="ApplyFirst private beta">
-          <div className="landing-copy">
-            <span>For College Students and Early-Career Talent</span>
-            <h1 className="landing-headline page-hero-title">
-              <span className="landing-headline-text">Find selective programs</span>
-              <span className="landing-headline-text landing-headline-accent">before applications open.</span>
-            </h1>
-            <p>
-              Explore underclassman discovery programs, fellowships, winternships, and first-job alternatives.
-              Set your Focus, and ApplyFirst can alert you when a matching application is confirmed open.
-            </p>
-            <div className="landing-actions">
-              <a className="button primary" href="#waitlist">
-                Join the beta waitlist
-              </a>
-              <a className="button secondary" href="#beta-access">
-                Access my workspace
-              </a>
+        <section className="af-hero" aria-label="ApplyFirst private beta">
+          <div className="af-pitch">
+            <h1>Discover opportunities before they <span>open.<svg aria-hidden="true" viewBox="0 0 190 16" preserveAspectRatio="none"><path d="M4 12Q80 -1 186 7Q95 5 42 13" /></svg></span></h1>
+            <p>Find fellowships and early career programs that fit your class year and interests. {paused === false
+              ? 'Turn on email alerts to hear when applications open.'
+              : 'Track the ones you care about in one place.'}</p>
+            <div>
+              <a className="af-join" href="#waitlist">Join the waitlist</a>
+              <a className="af-how" href="#featured-programs">See examples <span aria-hidden="true">→</span></a>
             </div>
-            <div className="landing-cta-note">
-              Waitlist signup is for beta access only. Alerts are optional inside ApplyFirst.
-            </div>
+            <small>Private beta · Confirm your email to join the waitlist.</small>
+            {paused === true && <small>Opportunity emails are currently paused.</small>}
           </div>
-
-          <aside id="beta-access" className="landing-panel workspace-access" aria-labelledby="workspace-access-title" tabIndex={-1}>
-            <div className="access-intro">
-              <h2 id="workspace-access-title">Welcome back</h2>
-              <p>Get a link to your saved workspace at the email address you were invited with.</p>
-            </div>
-            <a className="button primary access-email" href="#recover">
-              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
-                <rect x="2" y="4" width="20" height="16" rx="3" />
-                <path d="m3 6 9 7 9-7" />
-              </svg>
-              Sign in with email
-            </a>
-            <div className="access-divider">or</div>
-            <form className="invite-form beta-access-form" onSubmit={submitInviteCode}>
-              <label>
-                Have an invite code?
-                <input
-                  type="text"
-                  required
-                  value={inviteCode}
-                  onChange={(event) => {
-                    setInviteCode(event.target.value);
-                    setAccessError('');
-                  }}
-                  placeholder="AF-NAME-1234"
-                  autoComplete="off"
-                  disabled={accessState === 'checking'}
-                />
-              </label>
-              <details className="signup-lookup">
-                <summary>Prefill from my waitlist signup</summary>
-                <label>
-                  Waitlist email (optional)
-                  <input type="email" autoComplete="email" value={signupEmail}
-                    disabled={accessState === 'checking'} onChange={event => setSignupEmail(event.target.value)} />
-                </label>
-              </details>
-              <RememberDevice checked={remember} onChange={setRemember} disabled={accessState === 'checking'} />
-              {accessError ? <p role="alert" className="form-error">{accessError}</p> : null}
-              <button type="submit" disabled={accessState === 'checking'}>
-                {accessState === 'checking' ? 'Checking code…' : 'Open ApplyFirst'}
-              </button>
-            </form>
-            <p className="access-new">New to ApplyFirst? <a href="#waitlist">Join the waitlist</a></p>
-          </aside>
+          <img className="af-student" src="/student-alert.webp" alt="" width="1536" height="1024" fetchPriority="high" />
         </section>
-
-        <ProgramExampleSection opportunities={landingOpportunities} />
-
-        <WhyApplyFirstSection />
-
-        <ProductPreviewSection />
-
-        <CareerAgencySection />
-
+        <HomeDemo paused={paused} />
+        <ProgramExampleSection opportunities={landingOpportunities} feed={feed} />
+        <dialog ref={accessDialog} id="beta-access" className="af-access"
+          aria-labelledby="workspace-access-title"
+          onClose={() => {
+            setAccessTab(null);
+            setInviteCode('');
+            setSignupEmail('');
+            setRemember(false);
+            setAccessError('');
+            setExpiredInvite(false);
+            if (['#beta-access', '#recover'].includes(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+          }}
+          onClick={event => { if (event.target === event.currentTarget) accessDialog.current.close(); }}>
+          <div className="af-auth">
+            <button className="af-close" type="button" aria-label="Close sign in" onClick={() => accessDialog.current.close()}>×</button>
+            <h2 id="workspace-access-title"><ApplyFirstMark />Sign in to ApplyFirst</h2>
+            <div role="tablist" aria-label="Sign in method" onKeyDown={navigateTabs}>
+              {['email', 'code'].map(tab => (
+                <button key={tab} type="button" role="tab" id={'tab-' + tab}
+                  aria-selected={accessTab === tab} aria-controls={'panel-' + tab}
+                  tabIndex={accessTab === tab ? 0 : -1}
+                  disabled={accessState === 'checking'}
+                  onClick={() => { setAccessTab(tab); setAccessError(''); }}>
+                  <span>{tab === 'email' ? 'Already joined?' : 'Just invited?'}</span>
+                  {tab === 'email' ? 'Email link' : 'Invite code'}
+                </button>
+              ))}
+            </div>
+            <div role="tabpanel" id="panel-email" aria-labelledby="tab-email" hidden={accessTab !== 'email'}>
+              {accessTab && <RecoveryRequest active={accessTab === 'email'} base={getWorkerBaseUrl(watchEndpoint)} />}
+            </div>
+            <div role="tabpanel" id="panel-code" aria-labelledby="tab-code" hidden={accessTab !== 'code'}>
+              <form className="invite-form" onSubmit={submitInviteCode}>
+                {expiredInvite && <p role="status">This invitation link is no longer available. You can still try your invite code.</p>}
+                <label>
+                  Enter the code in your invitation email
+                  <AccessField
+                    type="text"
+                    spellCheck={false}
+                    autoCapitalize="characters"
+                    aria-invalid={Boolean(accessError)}
+                    aria-describedby={accessError ? 'invite-problem' : undefined}
+                    required
+                    value={inviteCode}
+                    onChange={(event) => {
+                      setInviteCode(event.target.value);
+                      setAccessError('');
+                    }}
+                    placeholder="AF-NAME-1234"
+                    autoComplete="off"
+                    disabled={accessState === 'checking'}
+                  />
+                </label>
+                {accessError && <p id="invite-problem" role="alert" className="form-error">{accessError}</p>}
+                <RememberDevice checked={remember} onChange={setRemember} disabled={accessState === 'checking'} compact />
+                <details className="signup-lookup">
+                  <summary>{waitlistIntent?.email ? 'Use a different waitlist email' : 'Use my waitlist preferences'}</summary>
+                  <label>
+                    Email you used for the waitlist (optional)
+                    <AccessField type="email" autoComplete="email" placeholder="you@example.com" value={signupEmail}
+                      disabled={accessState === 'checking'} onChange={event => setSignupEmail(event.target.value)} />
+                  </label>
+                </details>
+                <button type="submit" disabled={accessState === 'checking'}>
+                  {accessState === 'checking' ? 'Checking code…' : <>Continue with code <span aria-hidden="true">→</span></>}
+                </button>
+              </form>
+            </div>
+            <p className="access-new">Need an invite? <a href="#waitlist" onClick={() => accessDialog.current.close()}>Join the waitlist</a></p>
+          </div>
+        </dialog>
+        <HomeSteps />
         <WaitlistPanel
-          context="landing"
-          alertPrefs={alertPrefs}
-          alertStrategy={alertStrategy}
+          Verification={TurnstileVerification}
+          onSignIn={() => openAccess('code')}
+          notificationMode={alertStrategy.modeLabel}
           waitlistIntent={waitlistIntent}
           captureEndpoint={waitlistEndpoint}
           onSave={onWaitlistSave}
@@ -2832,16 +2852,20 @@ function LandingPage({
           confirmationState={waitlistConfirmationState}
         />
       </main>
-      <LandingFooter />
+      <LandingFooter onSignIn={() => openAccess()} />
     </div>
   );
 }
 
-function LandingFooter() {
+function LandingFooter({ onSignIn }) {
   return (
     <footer className="landing-footer">
-      <span>ApplyFirst private beta</span>
+      {onSignIn ? <div className="af-signature">
+        <div className="brand"><ApplyFirstMark /><strong>ApplyFirst</strong></div>
+        <p>Early career opportunities, on your radar.</p>
+      </div> : <span>ApplyFirst private beta</span>}
       <nav aria-label="ApplyFirst policies and contact">
+        {onSignIn && <button className="af-login" type="button" aria-haspopup="dialog" onClick={onSignIn}>Sign in</button>}
         <a href="?view=privacy">Privacy &amp; Data Use</a>
         <a href="mailto:applyfirst@kellychen.dev">Contact</a>
       </nav>
@@ -2873,7 +2897,7 @@ function PrivacyDataUsePage() {
           <article>
             <h2>Information You Provide</h2>
             <p>
-              The waitlist collects your first and last name, email, class year, and primary interest. School,
+              Joining the waitlist requires your first and last name, email address, class year, and primary interest. School,
               referral details, and notes are optional. If you receive beta access, ApplyFirst may also store the
               programs you save, watch, or mark as applied and the alert preferences you choose.
             </p>
@@ -2888,7 +2912,7 @@ function PrivacyDataUsePage() {
           <article>
             <h2>Email and Your Choices</h2>
             <p>
-              New waitlist requests must confirm their email before they count as active. Opportunity emails include
+              New waitlist requests must confirm their email before they count as active. Opportunity alerts require separate activation and include
               an unsubscribe link. Optional waitlist fields may be left blank, and you can request correction or
               deletion at any time.
             </p>
@@ -2923,266 +2947,68 @@ function PrivacyDataUsePage() {
   );
 }
 
-function ProductPreviewSection() {
-  return (
-    <section id="product-preview" className="product-preview" aria-label="ApplyFirst product preview">
-      <div className="product-preview-heading">
-        <span>Product Preview</span>
-        <h2>Know What It Is. Know If It's Time.</h2>
-        <p>See eligibility, timing, current status, and official-source links before you decide what to pursue.</p>
-      </div>
-      <div className="product-preview-layout">
-        <div className="product-preview-gallery">
-          <figure className="product-preview-main">
-            <img
-              src={programsScreenshot}
-              alt="Programs filtered to Discovery Program, showing 55 of 109 Core programs and Akuna’s August Trading Sneak Peek."
-              width="4224"
-              height="3012"
-              loading="lazy"
-              decoding="async"
-            />
-            <figcaption>
-              <strong>Program Library</strong>
-              <span>Filter the Core library by program type, then compare eligibility and save your picks.</span>
-            </figcaption>
-          </figure>
-          <figure className="product-preview-status">
-            <img
-              src={programStatusMixScreenshot}
-              alt="Programs results labeled Opening Soon, Open Now, Monitoring, and Needs Confirmation."
-              width="1125"
-              height="2259"
-              loading="lazy"
-              decoding="async"
-            />
-            <figcaption>
-              <strong>Status Signals</strong>
-              <span>See what’s open, what’s coming up, and what still needs confirmation.</span>
-            </figcaption>
-          </figure>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function ProgramExampleSection({ opportunities: landingOpportunities }) {
-  const examples = landingExampleProgramIds
-    .map((programId) => landingOpportunities.find((opportunity) => opportunity.id === programId))
-    .filter(Boolean);
+function ProgramExampleSection({ opportunities: landingOpportunities, feed }) {
+  const examples = featuredPrograms(landingOpportunities, feed);
+  const rail = useRef(null);
+  const [index, setIndex] = useState(0);
+  const current = Math.min(index, Math.max(0, examples.length - 1));
+  function move(delta) {
+    const row = rail.current;
+    row.scrollTo({ left: row.children[current + delta].offsetLeft - row.firstElementChild.offsetLeft,
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  }
 
   return (
-    <section className="landing-program-showcase" aria-labelledby="landing-program-showcase-title">
-      <div className="landing-program-showcase-heading">
-        <span>Underclassman · College · New Grad</span>
-        <h2 id="landing-program-showcase-title">Three different ways to start.</h2>
-        <p>
-          {coreOpportunities.length} curated programs include discovery experiences, selective fellowships,
-          and distinctive alternatives to a conventional first job.
-        </p>
+    <section id="featured-programs" className="af-examples" aria-labelledby="examples-title">
+      <div className="af-section-top">
+        <h2 id="examples-title">Opportunities you might be missing.</h2>
+        <p>Explore a few of the {landingOpportunities.length} programs in our library.</p>
+        {examples.length > 1 && <div className="af-browse">
+          <button type="button" aria-label="Previous program" disabled={!current} onClick={() => move(-1)}>←</button>
+          <span aria-live="polite">{current + 1} / {examples.length}</span>
+          <button type="button" aria-label="Next program" disabled={current === examples.length - 1} onClick={() => move(1)}>→</button>
+        </div>}
       </div>
-      <div className="landing-program-grid">
+      <div className="af-example-grid" ref={rail} onScroll={event => {
+        const row = event.currentTarget;
+        const stride = row.children[1]?.offsetLeft - row.firstElementChild?.offsetLeft;
+        if (stride > 0) setIndex(Math.round(row.scrollLeft / stride));
+      }}>
+        {!examples.length && <p>We’re reviewing the next group of programs.</p>}
         {examples.map((program) => {
-          const presentation = landingExamplePresentationById[program.id] ?? {
-            stage: 'Early Career',
-            summary: program.description,
-          };
-          const statusLabel = statusLabels[program.status] ?? 'Needs Confirmation';
+          const statusLabel = statusLabels[program.displayStatus];
+          const action = statusLabel ? 'See requirements' : 'Check dates and eligibility';
+          const { benefit, highlight, audience } = program;
 
           return (
-            <article className="landing-program-card" key={program.id}>
-              <div className="landing-program-card-status">
-                <span className="landing-program-stage">{presentation.stage}</span>
-                <span className={`status-pill status-${program.status}`}>{statusLabel}</span>
+            <article key={program.id}>
+              <div className="af-example-meta">
+                <strong>{program.organization}</strong>
+                {statusLabel && <span className={`status-pill status-${program.displayStatus}`}>{statusLabel}</span>}
               </div>
-              <div className="landing-program-card-title">
-                <h3>{program.name}</h3>
-                <p>{program.organization}</p>
+              <h3>{program.name}</h3>
+              <div className="af-example-details">
+                <p><b>{highlight}</b> {benefit}</p>
+                <small><b>Eligibility</b> · {audience}</small>
               </div>
-              <p className="landing-program-card-summary">{presentation.summary}</p>
               <a
-                className="landing-program-source"
-                href={program.applicationUrl || program.url}
+                href={program.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label={`Open the official source for ${program.name}`}
+                aria-label={`${action} for ${program.name} on the official site (opens in a new tab)`}
               >
-                View official source <span aria-hidden="true">↗</span>
+                {action} <span aria-hidden="true">↗</span>
               </a>
             </article>
           );
         })}
-      </div>
-      <p className="landing-program-showcase-note">
-        Statuses are checked against official sources. Uncertain openings are labeled Needs Confirmation.
-      </p>
-    </section>
-  );
-}
-
-function WhyApplyFirstSection() {
-  return (
-    <section className="landing-difference" aria-label="What makes ApplyFirst different">
-      <div className="landing-difference-heading">
-        <span>Why ApplyFirst?</span>
-        <h2>Programs Stay Visible Between Application Cycles.</h2>
-        <p>
-          See what is open now, what may return in another cycle, and what still needs
-          confirmation. ApplyFirst tracks selected official
-          sources and alerts matching students only after an opening is confirmed.
-        </p>
-      </div>
-      <ProgramLifecycle />
-    </section>
-  );
-}
-
-function ProgramLifecycle() {
-  const stages = [
-    ['Discover', 'Learn what the program offers'],
-    ['Between cycles', 'Keep it visible after applications close'],
-    ['Monitoring', 'Check the selected official source'],
-    ['Confirmed open', 'Update only with current evidence'],
-    ['Matched alert', 'Email students who opted in'],
-    ['Apply', 'Continue on the official site'],
-  ];
-
-  return (
-    <ol className="program-lifecycle" aria-label="Illustrative ApplyFirst program lifecycle">
-      {stages.map(([title, text], index) => (
-        <li key={title} className={index === 2 ? 'active' : ''}>
-          <span>{index + 1}</span>
-          <strong>{title}</strong>
-          <p>{text}</p>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-function CareerAgencySection() {
-  const agencySignals = [
-    {
-      title: 'Explore An Industry',
-      text: 'Use focused programs to experience a field before deciding where you want to build your career.',
-    },
-    {
-      title: 'Find Early-Career Paths',
-      text: 'Discover experiences designed for students who are still exploring their first career steps.',
-    },
-    {
-      title: 'Gain Exposure',
-      text: 'Programs can introduce you to new fields, mentors, peers, and workplace environments.',
-    },
-    {
-      title: 'Choose For Yourself',
-      text: 'Learn what kind of work, team, and environment fits you—not just where you could apply.',
-    },
-  ];
-
-  return (
-    <section className="career-agency" aria-label="Why early career programs matter">
-      <div className="career-agency-copy">
-        <span>Why It Matters</span>
-        <h2>More Than A Résumé Line.</h2>
-      </div>
-      <div className="agency-map" aria-label="Early career program benefits">
-        {agencySignals.map((signal) => (
-          <article key={signal.title}>
-            <span aria-hidden="true" />
-            <strong>{signal.title}</strong>
-            <p>{signal.text}</p>
-          </article>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function FirstSessionGuide({ progress, savedCount, onBrowse, onFocusSetup, onDismiss }) {
-  const steps = [
-    {
-      id: 'focused',
-      label: '1',
-      title: 'Set Your Focus',
-      text: progress.focused ? 'Focus set.' : 'Choose year, role, and timing.',
-      actionLabel: 'Set focus',
-      onAction: onFocusSetup,
-    },
-    {
-      id: 'alerted',
-      label: '2',
-      title: 'Enable Email Alerts',
-      text: progress.alerted ? 'Alerts active.' : 'Add your email and consent.',
-      actionLabel: 'Get alerts',
-      onAction: onFocusSetup,
-    },
-    {
-      id: 'browsed',
-      label: '3',
-      title: 'Review a Match',
-      text: 'Check eligibility and the official source.',
-      actionLabel: 'Browse',
-      onAction: onBrowse,
-    },
-    {
-      id: 'saved',
-      label: '4',
-      title: 'Save If Useful',
-      text: savedCount ? `${savedCount} saved` : 'Keep a program for later.',
-      actionLabel: savedCount ? 'Saved' : 'Save',
-    },
-  ];
-  const completedCount = steps.filter((step) => progress[step.id]).length;
-  const getStepContent = (step) => (
-    <>
-      <span className="first-session-number">{step.label}</span>
-      <span className="first-session-step-copy">
-        <strong>{step.title}</strong>
-        <em>{step.text}</em>
-      </span>
-    </>
-  );
-
-  return (
-    <section className="first-session-guide" aria-label="First ApplyFirst session guide">
-      <div className="first-session-heading">
-        <span>Start Here</span>
-        <h2>First Visit Checklist</h2>
-        <p>Complete the core flow once.</p>
-        <div
-          className="first-session-progress"
-          style={{ '--progress': `${(completedCount / steps.length) * 100}%` }}
-          aria-label={`${completedCount} of ${steps.length} onboarding steps complete`}
-        />
-      </div>
-      <ol className="first-session-steps">
-        {steps.map((step) => (
-          <li key={step.id} className={progress[step.id] ? 'complete' : ''}>
-            {step.onAction ? (
-              <button type="button" onClick={step.onAction} title={step.text}>
-                {getStepContent(step)}
-              </button>
-            ) : (
-              <span className="first-session-step-static" title={step.text}>
-                {getStepContent(step)}
-              </span>
-            )}
-          </li>
-        ))}
-      </ol>
-      <div className="first-session-actions">
-        <strong>{completedCount}/{steps.length} complete</strong>
-        <button type="button" onClick={onDismiss}>
-          Hide
-        </button>
       </div>
     </section>
   );
 }
 
 function Header({
+  emailBell,
   adminShortcut,
   activeView,
   onViewChange,
@@ -3191,6 +3017,18 @@ function Header({
   onToggleInternalTools,
   onReturnToLanding,
 }) {
+  const account = React.useRef(null);
+  React.useEffect(() => {
+    const close = e => {
+      if (account.current && !account.current.contains(e.target)) account.current.open = false;
+    };
+    document.addEventListener('pointerdown',close);
+    document.addEventListener('focusin',close);
+    return () => {
+      document.removeEventListener('pointerdown',close);
+      document.removeEventListener('focusin',close);
+    };
+  }, []);
   return (
     <header className={adminShortcut ? 'site-header has-admin' : 'site-header'}>
       <button className="brand" type="button" onClick={() => onViewChange('monitor')} aria-label="ApplyFirst home">
@@ -3214,15 +3052,9 @@ function Header({
             type="button"
             onClick={() => onViewChange('alerts')}
           >
-            My Focus
+            Alerts
           </button>
-          <button
-            className={activeView === 'contribute' ? 'active' : ''}
-            type="button"
-            onClick={() => onViewChange('contribute')}
-          >
-            Suggest Updates
-          </button>
+
           {showInternalTools && !adminShortcut ? (
             <button
               className={activeView === 'maintainer' ? 'active' : ''}
@@ -3247,9 +3079,23 @@ function Header({
               {showInternalTools ? 'Hide Review' : 'Review Tools'}
             </button>
           ) : null}
-          <button type="button" onClick={onReturnToLanding}>
-            Sign out
-          </button>
+          {emailBell}
+          <details className="student-account" ref={account} onKeyDown={e=>{
+            if (e.key === 'Escape') {
+              account.current.open = false;
+              account.current.querySelector('summary').focus();
+            }
+          }}>
+            <summary aria-label="Account and feedback" title="Account and feedback">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2"/>
+              </svg>
+            </summary>
+            <div onClick={()=>{ account.current.open=false; }}>
+              <button type="button" onClick={()=>onViewChange('contribute')}>Suggest updates</button>
+              <button type="button" onClick={onReturnToLanding}>Sign out</button>
+            </div>
+          </details>
         </div>
       </nav>
     </header>
@@ -3958,14 +3804,17 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
       {actionMessage && <p role="status" className="maintainer-message">{actionMessage}</p>}
       {status && quota && (discoveryPaused || ['activity', 'tools'].includes(activeMaintainerSection)) && (
         <div className="maintainer-message" role="status">
-          <strong>{discoveryPaused ? 'Discovery paused' : 'Search usage'} · {quota.provider}</strong>
-          {discoveryPaused && <div>{quotaReasons[quota.reason]} {quota.retryAt && 'Next eligible search from ' + formatDateTime(quota.retryAt) + '. Refresh to check availability.'}</div>}
-          {quota.daily && <div>{quota.today} of {quota.daily} requests today · {quota.month} of {quota.monthly} this month (UTC).
+          <strong>{discoveryPaused ? 'Provider search paused' : 'Search usage'} · {quota.provider}</strong>
+          {discoveryPaused && <div>{quotaReasons[quota.reason]} {quota.retryAt && 'Scheduled searches can resume automatically after ' + formatDateTime(quota.retryAt) + '.'} Official page checks run separately.</div>}
+          {quota.recoveryPending && <div>Waiting for the next eligible search to confirm recovery.</div>}
+          {quota.daily && <div>Local request counts · {quota.today} today (limit {quota.daily}) · {quota.month} this month (limit {quota.monthly}, UTC).
             {quota.lastSuccess && ' Last successful request ' + formatDateTime(quota.lastSuccess) + '.'}</div>}
         </div>
       )}
       {status && (
         <>
+          {activeMaintainerSection === 'monitoring' && <AutomationHealth health={reviewHistory?.automationHealth}
+            quota={quota} config={status.deliveryConfig} format={formatDateTime} />}
           {activeMaintainerSection === 'monitoring' && readinessQueue && (
             <SourceMonitor queue={readinessQueue} status={status} formatTime={formatDateTime}
               renderDetails={item => (
@@ -3998,7 +3847,7 @@ function MaintainerReviewConsole({ watchEndpoint, adminToken, onAdminTokenChange
                   <ReadinessItemCard item={item} {...sourceActions} activeAction={readinessActionByProgramId[item.programId]} />
                 );
                 return (
-                  <AlertDecision candidate={item} loading={loading}
+                  <AlertDecision locked={status.deliveryConfig?.opportunityEmailPaused || status.deliveryConfig?.manualSendsPaused} candidate={item} loading={loading}
                     activeAction={alertActionByCandidateId[item.id]} actionResult={alertResultByCandidateId[item.id]}
                     sendAlertCandidate={sendAlertCandidate} reviewAlertCandidate={reviewAlertCandidate}
                     dismissAlertCandidateResult={dismissAlertCandidateResult} />
@@ -5226,7 +5075,7 @@ function ReviewInbox({
   );
 }
 
-function AlertDecision({ candidate, loading, activeAction, actionResult, sendAlertCandidate,
+function AlertDecision({ locked, candidate, loading, activeAction, actionResult, sendAlertCandidate,
   reviewAlertCandidate, dismissAlertCandidateResult }) {
   const catalog = opportunities.find(item => item.id === candidate.programId);
   const blockers = catalog && candidate.holdReason?.startsWith('Review category')
@@ -5255,7 +5104,7 @@ function AlertDecision({ candidate, loading, activeAction, actionResult, sendAle
         </button>
       </div>
       {actionResult && (
-        <AlertPreview result={actionResult} candidate={candidate} busy={loading || Boolean(activeAction)}
+        <AlertPreview locked={locked} result={actionResult} candidate={candidate} busy={loading || Boolean(activeAction)}
           onClose={() => dismissAlertCandidateResult(candidate.id)}
           onConfirm={confirmation => confirmation.count
             ? sendAlertCandidate(candidate, false, confirmation)
@@ -5389,7 +5238,8 @@ function formatClientOperation(operation) {
 }
 
 const quotaReasons = {
-  provider_quota: 'The search provider reported a usage limit.',
+  provider_quota: 'The provider’s monthly allowance is exhausted.',
+  credits_exhausted: 'Provider credit is exhausted. Automatic searches are on hold for maintainer review.',
   rate_limit: 'The search provider requested a slower rate.',
   credentials: 'Check search provider authorization.',
   provider_error: 'The search provider is temporarily unavailable.',
@@ -5764,33 +5614,6 @@ function VerificationQueuePanel({ queueItems, onSelect }) {
   );
 }
 
-function AlertSetupPanel({
-  focusSync, emailStatus, checkingEmail, onRetry, alertPrefs, setAlertPrefs, onFocusChange,
-  alertMatches, focusMatches, savedOpportunities, watchIntentOpportunities, betaAlertSetup,
-  onBetaAlertSetupSave, waitlistIntent, alertEndpoint, watchEndpoint, accessCode, onProgram, onBrowse,
-}) {
-  return (
-    <FocusCenter prefs={alertPrefs} timingLabels={sendTimingLabels} email={emailStatus}
-      checking={checkingEmail} preview={!watchEndpoint} onRetry={onRetry}
-      matches={alertMatches} watches={watchIntentOpportunities}
-      onProgram={onProgram} onBrowse={onBrowse} allowEdit={!watchEndpoint || Boolean(focusSync.revision)}
-      onSavePrefs={(draft, setup) => {
-        setAlertPrefs(draft);
-        if (setup) onBetaAlertSetupSave(setup);
-        else onFocusChange();
-      }}
-      renderSetup={(draft, setBusy, save) => (
-        <BetaAlertSystem focusSync={focusSync} emailStatus={emailStatus} checkingEmail={checkingEmail}
-          onRetry={onRetry} alertPrefs={draft} matches={focusMatches(draft)}
-          savedOpportunities={savedOpportunities} watchIntentOpportunities={watchIntentOpportunities}
-          betaAlertSetup={betaAlertSetup} onSave={save} setBusy={setBusy}
-          waitlistIntent={waitlistIntent} captureEndpoint={alertEndpoint}
-          watchEndpoint={watchEndpoint} accessCode={accessCode} />
-      )}
-    />
-  );
-}
-
 function BetaAlertSystem({
   focusSync,
   welcome,
@@ -5931,7 +5754,7 @@ function BetaAlertSystem({
     const preferenceSummary = `${payload.classYear} / ${payload.roleTrack} / ${prioritySummary} / ${sendTimingLabels[payload.sendTiming] ?? payload.sendTiming}`;
     const watchedProgramNames = payload.watchedPrograms.map((program) => program.name).filter(Boolean);
     const notificationConsentText =
-      'I agree to receive ApplyFirst recommendations based on My Focus and alerts for programs I explicitly watch, including those outside my interests. I can unsubscribe at any time.';
+      'I agree to receive ApplyFirst recommendations based on my preferences and alerts for programs I explicitly follow, including those outside my interests. I can unsubscribe at any time.';
 
     if (hasRemoteEndpoint) {
       if (needsTurnstile) {
@@ -6038,7 +5861,7 @@ function BetaAlertSystem({
 
   if (welcome) {
     return (
-      <WelcomeSetup {...welcome} mark={<ApplyFirstMark />} prefs={alertPrefs} options={filterOptions}
+      <WelcomeSetup {...welcome} paused={emailStatus?.opportunityEmailPaused} mark={<ApplyFirstMark />} prefs={alertPrefs} options={filterOptions}
         timingLabels={sendTimingLabels} signup={waitlistIntent}
         firstName={firstName} lastName={lastName} email={email}
         setFirstName={setFirstName} setLastName={setLastName} setEmail={setEmail}
@@ -6125,7 +5948,7 @@ function BetaAlertSystem({
         )}
       </fieldset>
         <p className="beta-alert-consent">
-          By activating email, you agree to My Focus recommendations and alerts for programs you watch, including those outside your interests. Unsubscribe anytime.
+          By activating email, you agree to personalized recommendations and alerts for programs you follow, including those outside your interests. Unsubscribe anytime.
         </p>
         {captureEndpoint && email.trim() && !isSavedWatchSetupCurrent ? (
           <TurnstileVerification action="waitlist" onTokenChange={setTurnstileToken} resetKey={turnstileResetKey} />
@@ -6320,7 +6143,7 @@ function ContributeView({ contributions, opportunities, captureEndpoint = '', on
             </select>
           </label>
           <label>
-            <span>Why Should ApplyFirst Watch It? <span className="preference-required-mark" aria-label="required field">*</span></span>
+            <span>Why should ApplyFirst monitor it? <span className="preference-required-mark" aria-label="required field">*</span></span>
             <textarea
               value={programDraft.reason}
               onChange={(event) => updateProgramDraft('reason', event.target.value)}
@@ -6430,386 +6253,6 @@ function createFeedbackDraft() {
   };
 }
 
-function WaitlistPanel({
-  context = 'setup',
-  alertPrefs,
-  alertStrategy,
-  waitlistIntent,
-  captureEndpoint = '',
-  onSave,
-  onReset,
-  confirmationState = '',
-}) {
-  const [draft, setDraft] = useState(() => createWaitlistDraft(alertPrefs));
-  const [submitState, setSubmitState] = useState('idle');
-  const [turnstileToken, setTurnstileToken] = useState('');
-  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
-  const isLandingContext = context === 'landing';
-  const isSetupContext = !isLandingContext;
-  const emailConsentText = isLandingContext
-    ? 'By joining, you agree to receive ApplyFirst beta access and opportunity updates by email. Unsubscribe anytime.'
-    : 'By saving, you agree to receive ApplyFirst beta access and opportunity updates by email. Unsubscribe anytime.';
-  const confirmationPending = waitlistIntent?.captureStatus === 'Confirmation Email Sent';
-  const confirmationComplete = isLandingContext && confirmationState === 'confirmed';
-  const showSavedState = Boolean(waitlistIntent) || confirmationComplete;
-
-  useEffect(() => {
-    if (!waitlistIntent) {
-      setDraft(createWaitlistDraft(alertPrefs));
-    }
-  }, [alertPrefs, waitlistIntent]);
-
-  useEffect(() => {
-    if (confirmationComplete && waitlistIntent && waitlistIntent.captureStatus !== 'Email Confirmed') {
-      onSave({
-        ...waitlistIntent,
-        captureStatus: 'Email Confirmed',
-      });
-    }
-  }, [confirmationComplete, onSave, waitlistIntent]);
-
-  const preferenceSummary = [
-    isPreferenceUnset(alertPrefs.classYear)
-      ? 'Class Year Not Selected'
-      : formatDisplayLabel(alertPrefs.classYear === 'all' ? 'All class years' : alertPrefs.classYear),
-    isPreferenceUnset(alertPrefs.roleTrack)
-      ? 'Role Interest Not Selected'
-      : alertPrefs.roleTrack === 'all'
-        ? 'All Role Tracks'
-        : alertPrefs.roleTrack,
-    isPreferenceUnset(alertPrefs.priority) || alertPrefs.priority === 'all'
-      ? 'All Recommendations'
-      : priorityLabels[alertPrefs.priority] ?? alertPrefs.priority,
-    isPreferenceUnset(alertPrefs.sendTiming) ? 'Timing Not Selected' : sendTimingLabels[alertPrefs.sendTiming],
-  ].join(' / ');
-  const updateDraft = (field, value) => {
-    setDraft((currentDraft) => ({
-      ...currentDraft,
-      [field]: value,
-    }));
-  };
-  const updateReferralSource = (value) => {
-    setDraft((currentDraft) => ({
-      ...currentDraft,
-      referralSource: value,
-      referralDetail: '',
-    }));
-  };
-  const saveDraft = async (event) => {
-    event.preventDefault();
-    const payload = {
-      ...draft,
-      preferenceSummary,
-      notificationMode: alertStrategy.modeLabel,
-      emailConsentAt: new Date().toISOString(),
-      emailConsentText,
-    };
-
-    if (captureEndpoint) {
-      if (!turnstileToken) {
-        setSubmitState('verificationRequired');
-        return;
-      }
-
-      setSubmitState('submitting');
-      try {
-        const response = await fetch(captureEndpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            source: isLandingContext ? 'applyfirst-waitlist' : 'applyfirst-contact-preference',
-            ...payload,
-            turnstileToken,
-          }),
-        });
-
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          throw new Error('Waitlist endpoint returned an error.');
-        }
-
-        onSave({
-          ...payload,
-          captureStatus: result.confirmationRequired ? 'Confirmation Email Sent' : 'Submitted to Waitlist Endpoint',
-        });
-        setTurnstileResetKey((current) => current + 1);
-        setSubmitState(result.confirmationRequired ? 'confirmationPending' : 'submitted');
-        return;
-      } catch {
-        setTurnstileResetKey((current) => current + 1);
-        if (isLandingContext) {
-          setSubmitState('submissionError');
-          return;
-        }
-        onSave({
-          ...payload,
-          captureStatus: 'Saved Locally After Endpoint Issue',
-        });
-        setSubmitState('localFallback');
-        return;
-      }
-    }
-
-    onSave({
-      ...payload,
-      captureStatus: 'Saved Locally',
-    });
-    setSubmitState('savedLocal');
-  };
-
-  return (
-    <section
-      className={`waitlist-panel ${isSetupContext ? 'updates-waitlist-panel' : ''}`}
-      id="waitlist"
-      aria-label="ApplyFirst waitlist"
-    >
-      <div className="waitlist-copy">
-        <span>{isLandingContext ? 'Early Access' : 'Optional Contact'}</span>
-        <h3>
-          {confirmationComplete
-            ? 'Email Confirmed'
-            : confirmationPending
-              ? 'Confirm Your Email'
-              : waitlistIntent
-            ? isLandingContext
-              ? 'You Are on the List'
-              : 'Your Contact Preference Is Saved'
-            : isLandingContext
-              ? 'Join the ApplyFirst Waitlist'
-              : 'Get Beta Follow-Up'}
-        </h3>
-        {isLandingContext && confirmationState === 'expired' ? (
-          <p className="waitlist-confirmation-message error">
-            This confirmation link expired. Submit the form again for a new link.
-          </p>
-        ) : null}
-        {isLandingContext && confirmationState === 'invalid' ? (
-          <p className="waitlist-confirmation-message error">
-            This confirmation link is not valid. Submit the form again if you still want to join.
-          </p>
-        ) : null}
-        {!isLandingContext ? (
-          <p>
-            This is optional. Add an email only if you want ApplyFirst to reach out when live reminders or beta testing
-            are ready.
-          </p>
-        ) : null}
-        {isLandingContext && !confirmationComplete && !confirmationPending && !waitlistIntent ? (
-          <p>
-            Join for private-beta access to the program library. After you are invited, you decide whether to start
-            personalized opening alerts.
-          </p>
-        ) : null}
-      </div>
-      {showSavedState ? (
-        <div className={`waitlist-saved ${confirmationComplete ? 'confirmed' : confirmationPending ? 'pending' : ''}`}>
-          <strong>
-            {confirmationComplete
-              ? 'Your email is confirmed'
-              : [waitlistIntent?.firstName, waitlistIntent?.lastName].filter(Boolean).join(' ')
-                || waitlistIntent?.email
-                || 'Contact Saved'}
-          </strong>
-          {waitlistIntent?.email ? <span>{waitlistIntent.email}</span> : null}
-          {confirmationComplete ? (
-            <p>You are on the ApplyFirst waitlist. We will email you when beta access is available.</p>
-          ) : confirmationPending ? (
-            <p>Open the confirmation link we sent to finish joining the waitlist. The link expires in 48 hours.</p>
-          ) : (
-            <>
-              <span>{waitlistIntent?.savedAt ? `Saved ${waitlistIntent.savedAt.slice(0, 10)}` : 'Saved Locally'}</span>
-              <em>{waitlistIntent?.captureStatus ?? 'Saved Locally'}</em>
-              <p>{waitlistIntent?.note || 'No Notes Added.'}</p>
-            </>
-          )}
-          {confirmationComplete ? (
-            <a className="waitlist-return-link" href="/">Return to ApplyFirst</a>
-          ) : (
-            <button type="button" onClick={onReset}>
-              {isLandingContext ? 'Use a Different Email' : 'Edit Contact Preference'}
-            </button>
-          )}
-        </div>
-      ) : (
-        <form className="waitlist-form" onSubmit={saveDraft}>
-          <label>
-            <span>
-              First name <span className="preference-required-mark" aria-label="required field">*</span>
-            </span>
-            <input
-              autoComplete="given-name"
-              value={draft.firstName}
-              onChange={(event) => updateDraft('firstName', event.target.value)}
-              placeholder="First name"
-              maxLength={80}
-              required
-            />
-          </label>
-          <label>
-            <span>
-              Last name <span className="preference-required-mark" aria-label="required field">*</span>
-            </span>
-            <input
-              autoComplete="family-name"
-              value={draft.lastName}
-              onChange={(event) => updateDraft('lastName', event.target.value)}
-              placeholder="Last name"
-              maxLength={80}
-              required
-            />
-          </label>
-          <label>
-            <span>
-              {isLandingContext ? 'Email for future updates' : 'Email'}{' '}
-              <span className="preference-required-mark" aria-label="required field">*</span>
-            </span>
-            <input
-              type="email"
-              autoComplete="email"
-              value={draft.email}
-              onChange={(event) => updateDraft('email', event.target.value)}
-              placeholder="you@example.com"
-              required
-            />
-          </label>
-          {isLandingContext ? (
-            <>
-              <label>
-                <span>
-                  Class year <span className="preference-required-mark" aria-label="required field">*</span>
-                </span>
-                <select
-                  value={draft.classYear}
-                  onChange={(event) => updateDraft('classYear', event.target.value)}
-                  required
-                >
-                  <option value="">Select class year</option>
-                  <option value="High school">High school</option>
-                  <option value="Freshman">Freshman</option>
-                  <option value="Sophomore">Sophomore</option>
-                  <option value="Junior">Junior</option>
-                  <option value="Senior">Senior</option>
-                  <option value="Graduate student">Graduate student</option>
-                  <option value="Recent graduate">Recent graduate</option>
-                  <option value="Other / not sure">Other / not sure</option>
-                </select>
-              </label>
-              <label>
-                <span>
-                  Primary interest <span className="preference-required-mark" aria-label="required field">*</span>
-                </span>
-                <select
-                  value={draft.interest}
-                  onChange={(event) => updateDraft('interest', event.target.value)}
-                  required
-                >
-                  <option value="">Select primary interest</option>
-                  <option value="Software Engineering">Software Engineering</option>
-                  <option value="Product Management">Product Management</option>
-                  <option value="Design">Design</option>
-                  <option value="Quant / Finance">Quant / Finance</option>
-                  <option value="Access & Prep">Fellowships, funding, and prep</option>
-                  <option value="Not sure yet">Not sure yet</option>
-                </select>
-              </label>
-              <label>
-                <span>School (optional)</span>
-                <input
-                  autoComplete="organization"
-                  value={draft.school}
-                  onChange={(event) => updateDraft('school', event.target.value)}
-                  placeholder="College or university"
-                  maxLength={160}
-                />
-              </label>
-            </>
-          ) : null}
-          <label>
-            <span>How did you hear about this? (optional)</span>
-            <select
-              value={draft.referralSource}
-              onChange={(event) => updateReferralSource(event.target.value)}
-            >
-              <option value="">Select an option</option>
-              <option value="APIA Scholars">APIA Scholars</option>
-              <option value="Kelly’s LinkedIn">Kelly’s LinkedIn</option>
-              <option value="Friend or classmate">Friend or classmate</option>
-              <option value="Other">Other</option>
-            </select>
-          </label>
-          {draft.referralSource === 'Friend or classmate' || draft.referralSource === 'Other' ? (
-            <label>
-              <span>
-                {draft.referralSource === 'Friend or classmate'
-                  ? 'Who referred you? (optional)'
-                  : 'Where did you hear about ApplyFirst? (optional)'}
-              </span>
-              <input
-                value={draft.referralDetail}
-                onChange={(event) => updateDraft('referralDetail', event.target.value)}
-                placeholder={draft.referralSource === 'Friend or classmate' ? 'Their full name' : ''}
-                maxLength={160}
-              />
-            </label>
-          ) : null}
-          <label className="waitlist-note">
-            <span>
-              {isLandingContext
-                ? 'Anything specific to watch? (optional)'
-                : 'What should ApplyFirst watch for you? (optional)'}
-            </span>
-            <textarea
-              value={draft.note}
-              onChange={(event) => updateDraft('note', event.target.value)}
-              placeholder={isLandingContext ? '' : 'Example: freshman SWE discovery programs, conference funding, PM fellowships...'}
-            />
-          </label>
-          {captureEndpoint && (!isLandingContext || draft.email.trim()) ? (
-            <TurnstileVerification action="waitlist" onTokenChange={setTurnstileToken} resetKey={turnstileResetKey} />
-          ) : null}
-          <button type="submit" disabled={submitState === 'submitting' || (captureEndpoint && !turnstileToken)}>
-            {submitState === 'submitting' ? 'Saving...' : isLandingContext ? 'Join Waitlist' : 'Save Contact Preference'}
-          </button>
-          <p className="waitlist-consent">
-            {emailConsentText}{' '}
-            <a href="?view=privacy">Privacy &amp; Data Use</a>.
-          </p>
-          {submitState === 'localFallback' ? (
-            <p className="form-helper">Saved here for now. We may ask you to submit again later.</p>
-          ) : null}
-          {submitState === 'verificationRequired' ? (
-            <p className="form-helper form-error">Complete the verification before joining.</p>
-          ) : null}
-          {submitState === 'submissionError' ? (
-            <p className="form-helper form-error">
-              We could not submit your request or send the confirmation email. Please try again.
-            </p>
-          ) : null}
-          {!captureEndpoint ? (
-            <p className="form-helper">
-              {isLandingContext ? 'Saved in this browser for now.' : 'Saved in this browser for now.'}
-            </p>
-          ) : null}
-        </form>
-      )}
-    </section>
-  );
-}
-
-function createWaitlistDraft(alertPrefs) {
-  return {
-    firstName: '',
-    lastName: '',
-    email: '',
-    classYear: '',
-    interest: '',
-    school: '',
-    referralSource: '',
-    referralDetail: '',
-    note: '',
-  };
-}
-
 function ReadinessPanel({ readinessPercent, recordCount, verifiedCount, target }) {
   const mvpComplete = recordCount >= target;
   const readinessItems = [
@@ -6873,17 +6316,55 @@ function FilterSelect({ label, value, onChange, options, labels = {}, placeholde
 }
 
 function getProgramBoardState(evidence = {}, attempts = []) {
+  const latest = attempts.reduce((best,item)=>!best || item.appliedAt>best.appliedAt ? item : best,null);
   const applicationCount = attempts?.length || (evidence.actionState === 'submitted' ? 1 : 0);
   return {
     scope: 'active',
-    label: applicationCount ? (applicationCount === 1 ? 'Applied' : `Applied ${applicationCount}x`) : '',
+    latest,
+    label: latest ? applicationOutcomeOptions.find(o=>o.value===latest.outcome)?.label || 'Applied' : applicationCount ? (applicationCount === 1 ? 'Applied' : `Applied ${applicationCount}x`) : '',
   };
 }
 
-function OpportunityRecord({ opportunity, selected, saved, progress, onSelect, onSave }) {
+function AlertButton({ following, notice, state, onToggle, row = false }) {
+  const busy = state === 'loading' || state === 'saving';
+  const active = following && notice.alertsOn;
+  const label = busy ? (state === 'saving' ? 'Updating…' : 'Checking…')
+    : !following ? 'Get alerts' : active ? 'Alerts on' : 'Following';
+  const hint = following ? 'Stop following. Automatic recommendations may still apply.'
+    : 'Follow this program for eligible updates, even outside your interests.';
+  return (
+    <button type="button" className={row ? 'row-alert-action' : 'detail-watch-action'}
+      data-ready={Boolean(active && !busy)} aria-pressed={following} disabled={busy}
+      onClick={onToggle} title={hint} aria-label={following && !busy ? label + ', stop following' : label}>
+      <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M18 9a6 6 0 0 0-12 0c0 6-3 6-3 8h18c0-2-3-2-3-8M10 21h4" />
+      </svg>
+      {label}
+    </button>
+  );
+}
+
+function SavedAlerts({ following, notice, state, onToggle, onConfirm, onSetup }) {
+  const busy = state === 'loading' || state === 'saving';
+  return (
+    <div className="saved-alerts">
+      <AlertButton row {...{ following, notice, state, onToggle }} />
+      <span role="status">
+        {state === 'error' ? 'Update failed. Try again.' : busy ? null
+          : following && notice.action === 'confirm' ? <button type="button" onClick={onConfirm}>Confirm eligibility</button>
+          : following && notice.action === 'activate' ? <button type="button" onClick={onSetup}>Turn on email</button>
+          : following && !notice.alertsOn ? notice.label
+          : !following && ['Monitoring only','Alerts paused','Intake ended','Delivery paused'].includes(notice.label) ? notice.label : null}
+      </span>
+    </div>
+  );
+}
+
+function OpportunityRecord({ opportunity, focusTrack, checkEligibility, selected, saved, history, alerts, progress, onSelect, onSave }) {
   const tracks = getOpportunityTracks(opportunity);
   const monitorSignal = getMonitorSignal(opportunity);
-  const primaryTrack = tracks[0];
+  const primaryTrack = tracks.includes(focusTrack) ? focusTrack : tracks[0];
   const isConfirmed = getVerificationState(opportunity) === 'verified';
   const timingSignal = getRecordTimingSignal(opportunity, monitorSignal);
   const displayTitle = getOpportunityDisplayTitle(opportunity);
@@ -6891,10 +6372,11 @@ function OpportunityRecord({ opportunity, selected, saved, progress, onSelect, o
 
   return (
     <article className={`opportunity-record${selected ? ' selected' : ''}`} role="listitem">
-      <button className="record-main" type="button" onClick={onSelect}>
+      <button className="record-main" aria-current={selected ? "true" : undefined} type="button" onClick={onSelect}>
         <div className="record-title">
           <div className="record-status-row">
             <span className={`status-pill status-${opportunity.status}`}>{opportunity.status === 'open' && opportunity.intake === 'rolling' ? 'Open · Rolling' : statusLabels[opportunity.status]}</span>
+            {checkEligibility && <span className="focus-check">Check eligibility</span>}
             {progress?.label ? (
               <span className={`record-progress record-progress-${progress.scope}`}>{progress.label}</span>
             ) : null}
@@ -6912,9 +6394,10 @@ function OpportunityRecord({ opportunity, selected, saved, progress, onSelect, o
         <div className="record-summary">
           <span>{primaryTrack}</span>
           <span>{opportunity.audienceLabel || opportunity.classYears.join(', ')}</span>
-          <span>{opportunity.timing}</span>
+          {opportunity.timing && !timingSignal.includes(opportunity.timing) && <span>{opportunity.timing}</span>}
         </div>
-        <p className="record-timing-signal">{timingSignal}</p>
+        {history && progress.latest ? <p className="record-timing-signal">Applied {formatDateTime(progress.latest.appliedAt)} · Review outcome</p>
+          : <p className="record-timing-signal">{timingSignal}</p>}
       </button>
       <div className="record-side">
         <div className="record-icons">
@@ -6922,31 +6405,30 @@ function OpportunityRecord({ opportunity, selected, saved, progress, onSelect, o
             className={`bookmark-button${saved ? ' saved' : ''}`}
             type="button"
             onClick={onSave}
-            aria-label={saved ? 'Remove from saved programs' : 'Save program'}
-            title={saved ? 'Remove from saved programs' : 'Save program'}
+            aria-pressed={saved} aria-label={saved ? 'Remove from saved programs' : 'Save program'}
+            title={saved ? 'Remove bookmark without changing alerts' : 'Bookmark without changing alerts'}
           >
             <BookmarkIcon filled={saved} />
           </button>
         </div>
       </div>
+      {alerts}
     </article>
   );
 }
 
 function OpportunityDetail({
-  previewFocus,
+  notice,
   offerEmailSetup, onReviewEmail, onDismissEmail, trackSetup,
-  emailStatus,
   onEmailSettings,
   opportunity,
-  confirmed,
   onConfirm,
   saved,
   watched,
   watchMutationState,
   onSave,
   onToggleWatch,
-  justSaved,
+  bookmarkMessage,
   onOfficialSourceClick,
   onImproveLibrary,
   programEvidence,
@@ -6970,9 +6452,6 @@ function OpportunityDetail({
     );
   }
 
-  const notice = previewFocus
-    ? { label: 'Local preview', text: 'Email is disabled in this preview.' }
-    : programNotice(opportunity, emailStatus, watched, confirmed, programEvidence, applicationAttempts);
   const tracks = getOpportunityTracks(opportunity);
   const monitorSignal = getMonitorSignal(opportunity);
   const verificationState = getVerificationState(opportunity);
@@ -6984,6 +6463,8 @@ function OpportunityDetail({
         ? 'watch'
         : 'review';
   const isCohortProgram = opportunity.programModel === 'cohort';
+  const applyBy = ['open','deadlineSoon'].includes(opportunity.status)
+    ? usableDeadline(opportunity.deadline,opportunity.id) : '';
   const programHighlights = [
     { label: opportunity.audienceLabel ? 'Audience' : 'Class Year', value: opportunity.audienceLabel || opportunity.classYears?.join(', ') || 'Not Listed Yet' },
     ...(isCohortProgram
@@ -7019,6 +6500,8 @@ function OpportunityDetail({
     <section className="detail-panel">
       <div className="detail-header">
         <div className="detail-status-strip">
+          {applyBy && <strong className="detail-due">Apply by {applyBy}</strong>}
+          {opportunity.pastDeadline && <strong className="detail-due">Previous deadline passed</strong>}
           <span className={`status-pill status-${opportunity.status}`}>{opportunity.status === 'open' && opportunity.intake === 'rolling' ? 'Open · Rolling' : statusLabels[opportunity.status]}</span>
         </div>
         <h2 className="detail-title-line">
@@ -7052,39 +6535,30 @@ function OpportunityDetail({
           className={`detail-bookmark${saved ? ' saved' : ''}`}
           type="button"
           onClick={onSave}
-          aria-label={saved ? 'Remove from saved programs' : 'Save program'}
+          aria-pressed={saved} aria-label={saved ? 'Remove from saved programs' : 'Save program'}
           title={saved ? 'Remove bookmark without changing alerts' : 'Bookmark without changing alerts'}
         >
           <BookmarkIcon filled={saved} />
           {saved ? 'Saved' : 'Save'}
         </button>
-        <button
-          className={`detail-watch-action${watched ? ' active' : ''}`}
-          type="button"
-          onClick={onToggleWatch}
-          aria-pressed={watched}
-          aria-label={watched ? 'Watching — stop watching' : 'Watch program'}
-          title={watched ? 'Stop Watch alerts. Matching Focus recommendations can still appear.' : 'Watch independently of My Focus'}
-          disabled={['saving', 'loading'].includes(watchMutationState)}
-        >
-          {watchMutationState === 'saving' ? 'Saving...' : watched ? 'Watching' : 'Watch'}
-        </button>
+        <AlertButton following={watched} notice={notice} state={watchMutationState} onToggle={onToggleWatch} />
       </div>
+      {bookmarkMessage && <div role="status" className="bookmark-feedback">{bookmarkMessage}</div>}
       {offerEmailSetup && watched && watchMutationState === 'saved' ? (
         <WatchEmailPrompt trackSetup={trackSetup} name={getOpportunityDisplayTitle(opportunity)}
           onReview={onReviewEmail} onDismiss={onDismissEmail} />
-      ) : <section className="program-email-note" role="status" aria-label="Program email status">
+      ) : (watched || watchMutationState === 'saving' || !notice.action || notice.covered ||
+        notice.label === 'Class year mismatch') && <section className="program-email-note" role="status" aria-label="Program email status">
         {['loading', 'saving'].includes(watchMutationState) ? (
-          <span>{watchMutationState === 'loading' ? 'Checking alerts…' : 'Updating Watch…'}</span>
+          <span>{watchMutationState === 'loading' ? 'Checking alerts…' : 'Updating alerts…'}</span>
         ) : (
           <>
             <div>
-              <strong>{notice.label}</strong>
-              <p>{justSaved ? 'Bookmark saved. Your alerts are unchanged. ' : ''}{notice.text}</p>
-              {!saved && !watched && <p>Save adds a bookmark. Watch follows program updates.</p>}
+              {!notice.alertsOn && notice.action !== 'confirm' && <strong>{notice.label}</strong>}
+              <p>{notice.text}</p>
             </div>
             {notice.action === 'confirm' ? <button type="button" onClick={onConfirm}>Confirm eligibility</button>
-              : notice.action && <button type="button" onClick={onEmailSettings}>
+              : notice.action && !notice.covered && <button type="button" onClick={onEmailSettings}>
                 {notice.action === 'activate' ? 'Set up email' : 'Email settings'}
               </button>}
           </>
@@ -7092,7 +6566,7 @@ function OpportunityDetail({
       </section>}
       {watchMutationState === 'error' ? (
         <p className="detail-action-error" role="alert">
-          Watch status was not saved. Please try again.
+          Your alert change wasn’t saved. Please try again.
         </p>
       ) : null}
       {verificationState !== 'verified' ? (
@@ -7102,18 +6576,18 @@ function OpportunityDetail({
         </div>
       ) : null}
       <ProgramSummaryBar details={programHighlights} />
+      <section className="detail-eligibility-section" aria-label="Eligibility">
+        <span>Eligibility</span>
+        <p><FormattedDetailValue value={eligibilityDetail} /></p>
+      </section>
       <section className="detail-overview-section" aria-label="Program description">
         <div className="detail-overview-copy">
-          <span>About The Program</span>
+          <span>About the program</span>
           {getProgramDescriptionParts(opportunity).map((part) => (
             <p key={part}>{part}</p>
           ))}
           <DetailAboutList items={opportunity.aboutHighlights} />
         </div>
-      </section>
-      <section className="detail-eligibility-section" aria-label="Eligibility">
-        <span>Eligibility</span>
-        <p><FormattedDetailValue value={eligibilityDetail} /></p>
       </section>
       <ProgramProgressPanel
         saved={saved}
@@ -7188,8 +6662,8 @@ function ProgramProgressPanel({
     <section className="program-progress-panel" aria-label="Your program activity">
       <div className="program-progress-heading">
         <div>
-          <span>Your Activity</span>
-          <strong>Program Status</strong>
+          <strong>{attempts.length ? 'Update your outcome' : 'Already applied?'}</strong>
+          <p>{attempts.length ? 'Choose a result below for each application.' : 'Record it here after applying on the official site.'}</p>
         </div>
         <button
           type="button"
@@ -7201,8 +6675,8 @@ function ProgramProgressPanel({
             : applicationError
               ? 'Try Again'
               : attempts.length
-                ? 'Add Another Application'
-                : 'Mark Applied'}
+                ? 'Add application'
+                : 'Mark applied'}
         </button>
       </div>
       {applicationError ? (
@@ -7210,9 +6684,9 @@ function ProgramProgressPanel({
           We could not save this application. Your page is still intact, so please try again.
         </p>
       ) : null}
-      <div className="program-state-summary" aria-label="Saved and watch status">
+      <div className="program-state-summary" aria-label="Bookmarks and alerts">
         <span className={saved ? 'active' : ''}>{saved ? 'Saved' : 'Not Saved'}</span>
-        <span className={watched ? 'active' : ''}>{watched ? 'Watching' : 'Not Watching'}</span>
+        <span className={watched ? 'active' : ''}>{watched ? 'Following' : 'Not following'}</span>
         <span className={attempts.length ? 'active' : ''}>
           {attempts.length ? `${attempts.length} ${attempts.length === 1 ? 'Application' : 'Applications'}` : 'No Application Yet'}
         </span>
@@ -7408,7 +6882,7 @@ function ProgramSummaryBar({ details }) {
   return (
     <dl className="detail-summary-bar" aria-label="Program highlights">
       {details.map((detail) => (
-        <div className={`detail-summary-item${detail.label === 'Focus' ? ' detail-summary-focus' : ''}`} key={detail.label}>
+        <div className="detail-summary-item" key={detail.label}>
           <dt>{detail.label}</dt>
           <dd><FormattedDetailValue value={detail.value} /></dd>
         </div>
@@ -7535,6 +7009,9 @@ function getCohortProgramFormatText(opportunity) {
 }
 
 function getRecordTimingSignal(opportunity, monitorSignal) {
+  if (opportunity.pastDeadline) return 'Previous deadline passed. Check for a new cycle.';
+  const currentDeadline = usableDeadline(opportunity.deadline, opportunity.id);
+  if (currentDeadline && ['open','deadlineSoon'].includes(opportunity.status)) return 'Apply by ' + currentDeadline;
   const openDate = formatRecordTimingText(opportunity.openDate);
   const deadline = formatRecordTimingText(usableDeadline(opportunity.deadline, opportunity.id));
 
@@ -7548,7 +7025,7 @@ function getRecordTimingSignal(opportunity, monitorSignal) {
   }
 
   if (monitorSignal.alertReadiness === 'opensSoon') {
-    return `Watch - ${openDate}`;
+    return openDate || 'Opening date pending';
   }
 
   if (monitorSignal.alertReadiness === 'verify') {
@@ -7556,7 +7033,7 @@ function getRecordTimingSignal(opportunity, monitorSignal) {
   }
 
   if (monitorSignal.alertReadiness === 'watching') {
-    return /^watch\b/i.test(openDate) ? openDate : `Watch - ${openDate || opportunity.timing}`;
+    return openDate.replace(/^watch\b/i, 'Check') || opportunity.timing || 'Dates pending';
   }
 
   return `Prepare for ${opportunity.timing}`;
@@ -7827,7 +7304,7 @@ function getStudentSourceStatus(opportunity, verificationState, readiness) {
 
   if (opportunity.id === exploreId && readiness.alertable) {
     return {
-      tone: 'confirmed', label: 'Program confirmed', summary: 'Conditional Watch',
+      tone: 'confirmed', label: 'Program confirmed', summary: 'Conditional alerts',
       description: `${lastChecked} Microsoft lists separate first and second year applications. Email waits for a verified US opening for your confirmed year.`,
     };
   }
@@ -8339,11 +7816,17 @@ function Shortlist({ items, onSelect }) {
   );
 }
 
-function EmptyState() {
+function EmptyState({scope,saved,history,clear,browse}) {
+  const bookmarks = scope === 'saved' && !saved;
+  const applications = scope === 'history' && !history;
+  const empty = bookmarks || applications;
   return (
     <div className="empty-state">
-      <h3>No Opportunities Match Those Filters.</h3>
-      <p>Try a broader class year, opportunity type, or status.</p>
+      <h3>{bookmarks ? 'No saved programs yet' : applications ? 'No applications recorded yet' : 'No results for these filters'}</h3>
+      <p>{bookmarks ? 'Bookmark a program to keep it here. Choose Get alerts separately for updates.'
+        : applications ? 'After you apply on the official site, choose Mark applied in the program details to track your outcome here.'
+        : 'Clear filters to see everything in this view.'}</p>
+      <button type="button" onClick={empty ? browse : clear}>{empty ? 'Browse programs' : 'Clear filters'}</button>
     </div>
   );
 }
@@ -8389,10 +7872,10 @@ const signOutKey = 'applyfirst-signed-out';
 const tabExpiresKey = 'applyfirst-tab-expires';
 const isLinkSession = value => /^AFS-[A-F0-9]{64}$/.test(value);
 
-function RememberDevice({ checked, onChange, disabled }) {
+function RememberDevice({ checked, onChange, disabled, compact = false }) {
   return <label className="remember-device">
     <input type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />
-    <span>Remember this device for 30 days<small>Leave unchecked on shared devices.</small></span>
+    <span>Remember this device for 30 days{(!compact || checked) && <small>Leave unchecked on shared devices.</small>}</span>
   </label>;
 }
 
@@ -8429,7 +7912,7 @@ function initialInvitation() {
   } catch { /* Storage is optional. */ }
   if (isPrivacyViewRequested() || isCleanCaptureMode()) return {};
   const fragment = window.location.hash;
-  if (fragment === '#recover') return { requesting: true };
+  if (fragment === '#recover') return {};
   if (/^#(?:invite|recover)=/.test(fragment)) {
     const recovery = fragment.startsWith('#recover=');
     const token = fragment.slice(fragment.indexOf('=') + 1);
@@ -8444,14 +7927,28 @@ function initialInvitation() {
   return remembered() ? { restoring: true } : {};
 }
 
-function RecoveryRequest({ base, onCancel }) {
+function AccessField(props) {
+  return (
+    <span className="access-field">
+      <input {...props} />
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        {props.type === 'email'
+          ? <><rect x="2" y="4" width="20" height="16" rx="3" /><path d="m3 6 9 7 9-7" /></>
+          : <path d="M3 5h18v4a3 3 0 0 0 0 6v4H3v-4a3 3 0 0 0 0-6zM15 8v1m0 3v1m0 3v.5" />}
+      </svg>
+    </span>
+  );
+}
+
+function RecoveryRequest({ base, active }) {
   const [email, setEmail] = useState('');
   const [token, setToken] = useState('');
   const [status, setStatus] = useState('idle');
   const [reset, setReset] = useState(0);
   const submit = async event => {
     event.preventDefault();
-    if (!token || status === 'sending') return;
+    if (!active || !token || status === 'sending') return;
     setStatus('sending');
     try {
       await postJson(base + '/recovery/request', { email: email.trim(), turnstileToken: token });
@@ -8462,30 +7959,25 @@ function RecoveryRequest({ base, onCancel }) {
       setStatus('error');
     }
   };
-  return (
-    <main className="invite-entry">
-      <section className="landing-panel" aria-labelledby="recovery-title">
-        <div className="brand"><ApplyFirstMark /><strong>ApplyFirst</strong></div>
-        <h1 id="recovery-title">{status === 'sent' ? 'Check your inbox' : 'Return to your workspace'}</h1>
-        {status === 'sent' ? (
-          <p role="status">If this address matches an existing workspace, we’ll email you a link. Open it on the device you want to use within 15 minutes. Check spam or try again in a few minutes.</p>
-        ) : (
-          <form className="invite-form" onSubmit={submit}>
-            <p>Use the email address that received your original invitation. Your saved programs and alert settings will stay the same.</p>
-            <label>Email address<input type="email" required maxLength={180} autoComplete="email"
-              value={email} disabled={status === 'sending'} onChange={event => setEmail(event.target.value)} /></label>
-            {import.meta.env.DEV && (!base || !turnstileSiteKey)
-              ? <p className="form-helper">Local preview only. Email delivery is disabled.</p>
-              : <TurnstileVerification action="recovery" onTokenChange={setToken} resetKey={reset} />}
-            {status === 'error' && <p role="alert">We couldn’t request a link. Please retry verification.</p>}
-            <button type="submit" disabled={!base || !token || status === 'sending'}>
-              {status === 'sending' ? 'Requesting…' : 'Email me a workspace link'}
-            </button>
-          </form>
-        )}
-        <button className="button secondary" onClick={onCancel}>Back to invite code</button>
-      </section>
-    </main>
+  return status === 'sent' ? (
+    <div role="status">
+      <Mailbox /><h3>Check your inbox</h3>
+      <p>If you’ve already joined, we’ll send a link to <strong>{email.trim()}</strong>. Open it within 15 minutes to sign in.</p>
+      <button type="button" className="af-retry" onClick={() => { setToken(''); setStatus('idle'); }}>Try another email</button>
+    </div>
+  ) : (
+    <form className="invite-form" onSubmit={submit}>
+      <label>Enter the email you used to join<AccessField type="email" required maxLength={180} autoComplete="email" placeholder="you@example.com"
+        value={email} disabled={status === 'sending'} onChange={event => setEmail(event.target.value)} /></label>
+      {!active ? null : import.meta.env.DEV && (!base || !turnstileSiteKey)
+        ? <p className="form-helper">Local preview only. Email delivery is disabled.</p>
+        : <TurnstileVerification action="recovery" onTokenChange={setToken} resetKey={reset} />}
+      {status === 'error' && <p role="alert">We couldn’t request a link. Please retry verification.</p>}
+      <button type="submit" disabled={!base || !token || status === 'sending'}>
+        {status === 'sending' ? 'Requesting…' : 'Email me a sign-in link'}
+        {status !== 'sending' && <span aria-hidden="true">→</span>}
+      </button>
+    </form>
   );
 }
 
@@ -8524,15 +8016,17 @@ function InvitationEntry() {
     // Pasting a second link on the same page may navigate only the fragment.
     const handleFragment = () => {
       if (/^#(?:invite=|recover=)/.test(window.location.hash)) window.location.reload();
-      else if (window.location.hash === '#recover') setEntry({ requesting: true });
-      else setEntry(current => current.requesting ? initialInvitation() : current);
+      else if (window.location.hash === '#recover') setEntry(current => current.invalid ? {} : current);
     };
     window.addEventListener('hashchange', handleFragment);
     return () => window.removeEventListener('hashchange', handleFragment);
   }, []);
+  const unavailableInvite = entry.invalid && entry.recovery === false;
   useEffect(() => {
-    if (entry.manual) document.querySelector('#beta-access input')?.focus();
-  }, [entry.manual]);
+    if (entry.manual || unavailableInvite) {
+      window.dispatchEvent(new CustomEvent('open-invite-code', { detail: { expired: unavailableInvite } }));
+    }
+  }, [entry.manual, unavailableInvite]);
   const leave = async (expired) => {
     const accessCode = entry.session || entry.pendingLogout;
     if (!accessCode && !entry.restoreFailed && !entry.logoutFailed) {
@@ -8556,7 +8050,8 @@ function InvitationEntry() {
         ? await postJson('/api/device', { action: 'logout', accessCode })
         : await postJson(base + '/invitations/logout', { accessCode });
       if (!result.ok) throw new Error('Sign out failed');
-      setEntry({ manual: true });
+      window.history.replaceState(null, '', window.location.pathname);
+      setEntry({});
     } catch {
       setEntry({ logoutFailed: true, pendingLogout: accessCode, persistent });
     }
@@ -8584,6 +8079,7 @@ function InvitationEntry() {
       ? await postJson('/api/device', { action, ...credentials, remember: options.remember })
       : await postJson(base + routes[action], credentials);
     if (!isLinkSession(result.session)) throw new Error('Missing session');
+    if (['#beta-access', '#recover'].includes(location.hash)) history.replaceState(null, '', location.pathname + location.search);
     clearWorkspaceCache();
     try {
       if (options.remember) window.localStorage.setItem(rememberedKey, 'yes');
@@ -8619,11 +8115,7 @@ function InvitationEntry() {
       <button className="button secondary" onClick={() => leave(false)}>{entry.logoutFailed ? 'Retry sign out' : 'Sign out'}</button>
     </section></main>
   );
-  if (entry.requesting) return <RecoveryRequest base={base} onCancel={() => {
-    window.history.replaceState(null, '', window.location.pathname);
-    leave(false);
-  }} />;
-  if (!entry.token && !entry.invalid) {
+  if (!entry.token && (!entry.invalid || unavailableInvite)) {
     return <App key={entry.session ? 'linked' : 'standard'} linkSession={entry.session}
       onExit={leave} onSignIn={signIn} signupEmail={entry.signupEmail} firstInvitation={entry.firstInvitation} />;
   }
@@ -8640,7 +8132,7 @@ function InvitationEntry() {
         {entry.invalid && <a className="button secondary" href="#recover">Request another workspace link</a>}
         {!entry.invalid && <RememberDevice checked={remember} onChange={setRemember} disabled={busy} />}
         {!entry.invalid && <button className="button primary" disabled={busy} onClick={redeem}>
-          {busy ? 'Opening…' : entry.recovery ? 'Open my workspace' : 'Continue to My Focus'}
+          {busy ? 'Opening…' : entry.recovery ? 'Open my workspace' : 'Continue to Alerts'}
         </button>}
         <button className={entry.invalid ? 'button primary' : 'button secondary'} disabled={busy}
           onClick={() => leave(false)}>Enter invite code</button>

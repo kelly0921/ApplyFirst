@@ -5,7 +5,7 @@
   color: var(--ink);
 }
 .student-alerts-view { grid-template-columns: minmax(0, 1fr); }
-.fc-title, .fc-editor-title, .fc-notice, .fc-switch, .mobile-detail-bar {
+.fc-title, .fc-editor-title, .fc-notice, .mobile-detail-bar {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -72,18 +72,23 @@
 .fc-summary dt { font-size: .8rem; color: var(--muted); }
 .fc-summary dd { font-size: .96rem; font-weight: 680; margin: 5px 0 0; }
 .fc-programs { border: 1px solid var(--line); border-radius: 16px; background: #fff; overflow: hidden; }
-.fc-switch { gap: 20px; padding: 0 24px; border-bottom: 1px solid var(--line); }
-.fc-switch button {
-  border: none;
-  border-bottom: 3px solid transparent;
-  border-radius: 0;
-  color: var(--muted);
-  padding: 17px 3px 14px;
-  font-size: .97rem;
+.editor-host.focus-center { display: contents; }
+.fc-coverage {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  margin-bottom: 22px;
+  padding: 21px 24px;
 }
-.fc-switch span { padding: 3px 8px; font-size: .77rem; border-radius: 20px; background: #f0f3f8; }
-.fc-switch [aria-pressed=true] { border-bottom-color: var(--green); color: #08677b; }
-.fc-switch [aria-pressed=true] span { background: var(--green-soft); }
+.focus-center h2 { font-size: 1.1rem; letter-spacing: -.02em; margin: 0; }
+.fc-programs h2 { padding: 20px 24px 12px; }
+.fc-coverage dl { display: grid; grid-template-columns: 1fr 1fr; margin: 16px 0 12px; }
+.fc-coverage dl div { display: flex; align-items: center; gap: 14px; }
+.fc-coverage dl div + div { padding-left: 24px; border-left: 1px solid var(--line); }
+.fc-coverage dt { font-size: .92rem; font-weight: 600; }
+.fc-coverage dd { order: -1; margin: 0; font-size: 1.8rem; color: #06687b; font-weight: 700; }
+.fc-label[data-ready=true] { background: #e2f6ef; color: #106349; }
+.fc-label[data-action=confirm] { background: #fff4de; color: #854e12; }
 .fc-programs > p { margin: 0; padding: 13px 24px; background: #fafbfd; }
 .focus-center .fc-program {
   border: none;
@@ -100,9 +105,6 @@
 .fc-program small { display: block; margin-top: 4px; font-weight: 500; color: var(--muted); font-size: .84rem; }
 .fc-program svg { color: var(--quiet); }
 .fc-label { font-size: .77rem; border-radius: 8px; padding: 5px 9px; background: #f0f3f8; color: #4f6076; }
-.fc-label.open { background: #e2f6ef; color: #106349; }
-.fc-label.expectedSoon { background: #eef2ff; color: #4759a9; }
-.fc-label.deadlineSoon { background: #fff1e6; color: #8f4517; }
 .fc-empty { display: grid; gap: 16px; justify-items: center; padding: 36px 14px; text-align: center; }
 .focus-center .fc-more { width: 100%; border: none; border-top: 1px solid var(--line); border-radius: 0; padding: 16px; color: #08677b; }
 html:has(.student-sheet[open]) { overflow: hidden; }
@@ -202,8 +204,11 @@ html:has(.student-sheet[open]) { overflow: hidden; }
   .fc-summary div + div { border: none; }
   .fc-summary dt { flex: none; }
   .fc-summary dd { font-size: .86rem; margin: 0; text-align: right; }
-  .fc-switch { padding: 0 16px; gap: 16px; }
-  .fc-switch button { font-size: .88rem; }
+  .fc-coverage { padding: 16px; margin-bottom: 16px; }
+  .fc-coverage dl div { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .fc-coverage dl div + div { padding-left: 14px; }
+  .fc-coverage dt { font-size: .82rem; }
+  .fc-programs h2 { padding: 16px; }
   .fc-programs > p, .focus-center .fc-program { padding: 13px 16px; }
   .focus-center .fc-program { grid-template-columns: 1fr 17px; gap: 7px; }
   .fc-program svg { grid-column: 2; grid-row: 1 / 3; }

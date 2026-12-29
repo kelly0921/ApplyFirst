@@ -3,6 +3,8 @@ import './welcome.css';
 
 function Icon({ name }) {
   const paths = {
+    help: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 2.8Q12 12.2 12 14M12 17h.01',
+    bookmark: 'M6 3h12v18l-6-4-6 4z',
     bell: 'M5 10a7 7 0 0 1 14 0v4l2 4H3l2-4z M10 21q2 2 4 0',
     check: 'M5 12l4 4L19 6',
     mail: 'M3 5h18v14H3z M3 6l9 7 9-7',
@@ -16,33 +18,39 @@ function Icon({ name }) {
     stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>;
 }
 
-function Flight() {
+export function ProgramsGuide({ onFocus }) {
+  const dialog = useRef(null);
+  const close = () => dialog.current.close();
   return (
-    <svg className="welcome-flight" viewBox="0 0 380 210" aria-hidden="true">
-      <defs>
-        <linearGradient id="wf-wing" x2="1" y2="1">
-          <stop stopColor="#6be3e2"/><stop offset="1" stopColor="#0796b4"/>
-        </linearGradient>
-        <linearGradient id="wf-front" x2=".65" y2="1">
-          <stop stopColor="#26bdd0"/><stop offset="1" stopColor="#087d99"/>
-        </linearGradient>
-      </defs>
-      <circle cx="246" cy="98" r="88" fill="#fff" opacity=".56"/>
-      <circle cx="246" cy="98" r="103" stroke="#9ed7df" strokeDasharray="2 7" fill="none"/>
-      <path fill="#fff" d="M16 88q0-14 16-14 5-34 39-24 13 4 17 20 24-2 26 18zM271 174q0-12 15-14 4-25 27-21 13 2 17 15 23-4 26 20z"/>
-      <path d="M-4 156C37 204 140 183 128 137S52 141 102 164Q149 185 210 123" fill="none" stroke="#319eb0" strokeWidth="2.4" strokeDasharray="5 7" strokeLinecap="round"/>
-      <g className="welcome-plane">
-        <path d="M131 79L313 28 206 101Z" fill="url(#wf-wing)"/>
-        <path d="M206 101L313 28 211 145Z" fill="#0d506b"/>
-        <path d="M211 145L224 111 249 123Z" fill="#086d84"/>
-        <path d="M224 111L313 28 274 137Z" fill="url(#wf-front)"/>
-        <path d="M131 79L313 28 224 111 211 145 206 101Z" fill="none" stroke="#086982" strokeLinejoin="round" strokeWidth="1.5"/>
-        <path d="M206 101L313 28" stroke="#fff" strokeWidth="1.6"/>
-      </g>
-      <path fill="#ffa75e" d="M148 21l3 10 10 3-10 3-3 10-3-10-10-3 10-3zM326 84l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/>
-      <path fill="#359fb5" d="M185 158l2 7 7 2-7 2-2 7-2-7-7-2 7-2z"/>
-      <circle fill="#ffa75e" cx="57" cy="129" r="4"/>
-    </svg>
+    <>
+      <button type="button" className="program-guide-link" aria-haspopup="dialog"
+        onClick={() => dialog.current.showModal()}>
+        <Icon name="help" />Quick guide
+      </button>
+      <dialog ref={dialog} className="program-guide" aria-labelledby="guide-title"
+        onClick={e => { if (e.target === dialog.current) close(); }}>
+        <div>
+          <header>
+            <h2 id="guide-title">How ApplyFirst works</h2>
+            <button type="button" aria-label="Close guide" onClick={close}>×</button>
+          </header>
+          <dl>
+            <div><dt><Icon name="cap" />Find a fit</dt>
+              <dd>For you uses your class year and interests from your preferences. Check each program’s requirements. All programs shows the full library.</dd></div>
+            <div><dt><Icon name="bookmark" />Save for later</dt>
+              <dd>Bookmark a program to find it in Saved. Adding or removing a bookmark leaves alerts unchanged.</dd></div>
+            <div><dt><Icon name="bell" />Get alerts</dt>
+              <dd>Follow a program without saving it. Turn on email and confirm eligibility when prompted. Check delivery status in Alerts.</dd></div>
+            <div><dt><Icon name="check" />Track applications</dt>
+              <dd>Apply on the official site. Then choose Mark applied to track your outcome in History.</dd></div>
+          </dl>
+          <footer>
+            <button type="button" onClick={() => { close(); onFocus(); }}>Open Alerts</button>
+            <button type="button" onClick={close}>Browse programs</button>
+          </footer>
+        </div>
+      </dialog>
+    </>
   );
 }
 
@@ -98,10 +106,10 @@ export function WatchEmailPrompt({ name, returning = false, onReview, onDismiss,
   };
   return (
     <section ref={element} className={returning ? 'watch-email-prompt watch-reminder' : 'watch-email-prompt'}
-      aria-label={returning ? 'Watch email reminder' : 'Watch saved'}>
+      aria-label={returning ? 'Email reminder' : 'Following'}>
       <div role="status">
-        {!returning && <span><Icon name="check" /> Watch saved</span>}
-        <strong>You’re watching {name}.</strong>
+        {!returning && <span><Icon name="check" /> Following</span>}
+        <strong>You’re following {name}.</strong>
         <p>{returning ? 'Email alerts are off. Turn them on to hear when applications open.'
           : 'Email is off. Turn it on to hear about future openings, even when you’re away from ApplyFirst.'}</p>
       </div>
@@ -114,7 +122,7 @@ export function WatchEmailPrompt({ name, returning = false, onReview, onDismiss,
 }
 
 export function WelcomeSetup({
-  mark, signup, watchName, prefs, setAlertPrefs, options, timingLabels, firstName, lastName, email,
+  mark, signup, paused, watchName, prefs, setAlertPrefs, options, timingLabels, firstName, lastName, email,
   setFirstName, setLastName, setEmail, disabled, busy, message, failed, onActivate, onSkip, onExit, onRetry, children,
 }) {
   const [editing, setEditing] = useState(!firstName || !lastName || !email);
@@ -122,27 +130,18 @@ export function WelcomeSetup({
   const greeting = signup?.firstName?.trim();
   return (
     <section className="welcome-card" aria-labelledby="welcome-title">
-      <div className="welcome-intro">
+      <header className="welcome-top">
         <div className="welcome-brand">{mark}ApplyFirst</div>
-        <Flight />
-        <h1 id="welcome-title">{watchName ? <>Your Watch is <span>saved.</span></>
-          : <>Know when applications <span>open.</span></>}</h1>
-        <p>{watchName
-          ? <>You’re watching <strong>{watchName}</strong>. Activate email for future updates that match your eligibility and timing.</>
-          : 'We check official program pages so you don’t have to. Get an email when a matching opportunity opens.'}</p>
-        <ul>
-          <li><Icon name="check" />Programs that fit your class year and interests</li>
-          <li><Icon name="check" />Updates for programs you Watch</li>
-          {prefs.sendTiming === 'prepOpenDeadline' && <li><Icon name="check" />Early preparation reminders</li>}
-          {['openAndDeadline', 'prepOpenDeadline'].includes(prefs.sendTiming) && <li><Icon name="check" />Reminders before verified deadlines</li>}
-        </ul>
-      </div>
+        <button type="button" onClick={onExit} disabled={busy}>Sign out</button>
+      </header>
       <form className="welcome-form" onSubmit={event => {
         event.preventDefault();
         if (!disabled && !busy) onActivate();
       }}>
-        <h2>{watchName ? 'Review your email alerts' : greeting ? `Welcome, ${greeting}!` : 'Set up your alerts'}</h2>
-        <p>{signup ? 'Check your details below, then activate your alerts.' : 'Choose your preferences. You can change them anytime in My Focus.'}</p>
+        <h1 id="welcome-title">{watchName ? 'You’re following this program' : greeting ? 'Welcome, ' + greeting + '!' : 'Welcome to ApplyFirst'}</h1>
+        <p>{watchName
+          ? <>Get eligible updates about <strong>{watchName}</strong> and other programs you follow.</>
+          : 'Choose what you’d like to hear about. We check official program pages for openings that match your interests.'}</p>
         <fieldset disabled={busy}>
           {editing ? (
             <div className="welcome-contact-fields">
@@ -161,7 +160,8 @@ export function WelcomeSetup({
           <Choice {...choices} name="roleTrack" icon="case" label="Career interest" options={options.roleTracks} />
           <Choice {...choices} name="sendTiming" icon="calendar" label="Alert timing" options={Object.keys(timingLabels)} labels={timingLabels} />
         </fieldset>
-        <p className="welcome-consent">By activating, you agree to email recommendations and alerts for programs you Watch, even outside your interests. Unsubscribe anytime.</p>
+        {paused && <p className="welcome-pause" role="status">Email delivery is paused. You can subscribe now and receive eligible updates when delivery resumes.</p>}
+        <p className="welcome-consent">By activating, you agree to email recommendations and alerts for programs you follow, including those outside your interests. Unsubscribe anytime.</p>
         {children}
         {onRetry ? <p role="alert">We couldn’t check your settings. <button type="button" onClick={onRetry}>Try again</button></p>
           : failed ? <p role="alert">Alerts weren’t activated. Please try again.</p>
@@ -172,20 +172,19 @@ export function WelcomeSetup({
         <button type="button" className="welcome-skip" disabled={busy} onClick={onSkip}>
           {watchName ? 'Back to programs without email' : 'Browse without email alerts'}
         </button>
-        <p className="welcome-later">You can turn on email later in My Focus.</p>
+        <p className="welcome-later">You can change these settings anytime in Alerts.</p>
       </form>
-      <button className="welcome-exit" type="button" onClick={onExit} disabled={busy}>Sign out</button>
     </section>
   );
 }
 
-export function WelcomeComplete({ email, timing, onExplore, onExit }) {
+export function WelcomeComplete({ email, timing, onExplore, onExit, paused }) {
   return <section className="welcome-done">
     <div role="status">
       <span><Icon name="check" /></span>
-      <h1>Your email alerts are on.</h1>
-      <p>We’ll send matching updates to <strong>{email}</strong>.</p>
-      <p>{timing} · Change anytime in My Focus</p>
+      <h1>{paused ? 'You’re subscribed.' : 'Your email alerts are on.'}</h1>
+      <p>{paused ? 'Delivery is paused. When it resumes, eligible updates will go to ' : 'We’ll send matching updates to '}<strong>{email}</strong>.</p>
+      <p>{timing} · Change anytime in Alerts</p>
     </div>
     <button className="welcome-action" onClick={onExplore}>Explore programs <Icon name="arrow" /></button>
     <button className="welcome-exit" type="button" onClick={onExit}>Sign out</button>

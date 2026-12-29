@@ -422,6 +422,28 @@ function discoveryLab(t, time = '2026-12-24T13:00:00Z') {
     search: (body = {}) => w.api('/watch/discovery/search', { dryRun: true, force: true, ...body }) };
 }
 
+test('existing page checks can find official links while paid discovery is paused', async t => {
+  const w=lab(t);
+  w.env.AUTO_DISCOVERY_SEARCH_ENABLED='true';
+  const url=w.publish('watching');
+  w.run("update official_sources set program_name='Sample Science Fellowship' where program_id=?",program);
+  w.run("update source_schedule_profiles set source_volatility='moving_cycle_page' where program_id=?",program);
+  w.run("insert into discovery_limits(provider,day_key,day_count,month_count,paused_until,reason) values('brave',date('now'),20,600,?,'provider_quota')",iso(1));
+  w.pages.set(url,'<a href="/new">Sample Science Fellowship application</a>');
+  const run=dryRun=>w.api('/watch/run',{programIds:[program],force:true,dryRun});
+  await run(true);
+  assert.equal(w.one('select count(*) n from discovery_candidates').n,0);
+  await run(false);
+  const lead=w.one('select status,source from discovery_candidates');
+  assert.equal(lead.status,'pending_review');
+  assert.equal(lead.source,'Official page link');
+  w.run("update discovery_candidates set status='dismissed'");
+  await run(false);
+  assert.equal(w.one("select count(*) n from discovery_candidates where status='dismissed'").n,1);
+  assert.equal(w.one('select count(*) n from discovery_search_runs').n,0);
+  assert.equal(w.mail.length,0);
+});
+
 test('discovery 402 stops the batch, blocks forced previews and noon research, then recovers', async t => {
   const w = discoveryLab(t);
   w.reply(() => new Response('sensitive provider payload', {status: 402}));
@@ -448,6 +470,97 @@ test('discovery 402 stops the batch, blocks forced previews and noon research, t
   assert.equal(recovered.reason, null);
   assert.equal(recovered.month, 2);
   assert.equal(w.mail.length, 0);
+});
+
+test('Brave monthly 429 blocks every search until reset and preserves the due program', async t => {
+  const w = discoveryLab(t);
+  w.reply(() => Response.json({error:{code:'QUOTA_LIMITED',detail:'private billing data'}},{status:429}));
+  await w.cron();
+  const quota = (await w.search()).quota;
+  assert.equal(quota.reason,'provider_quota');
+  assert.equal(quota.retryAt,'2027-01-01T00:00:00.000Z');
+  t.mock.timers.setTime(Date.parse('2026-12-31T12:00Z'));
+  await w.cron();
+  assert.equal(w.requests.length,1);
+  assert.doesNotMatch(JSON.stringify(w.one('select * from discovery_search_runs')),/private billing/);
+  t.mock.timers.setTime(Date.parse(quota.retryAt));
+  assert.equal((await w.api('/watch/history')).discoveryQuota.recoveryPending,true);
+  w.reply(() => Response.json({web:{results:[]}}));
+  await w.cron();
+  const recovered = (await w.api('/watch/history')).discoveryQuota;
+  assert.equal(recovered.recoveryPending,false);
+  assert.equal(recovered.month,2);
+  assert.equal(w.requests.length,3);
+  assert.equal(w.mail.length,0);
+});
+
+test('Brave monthly spending cap respects a later provider reset even across the UTC boundary', async t => {
+  const w = discoveryLab(t,'2026-12-31T23:30Z');
+  w.reply(() => Response.json({error:{code:'USAGE_LIMIT_EXCEEDED',meta:{usage_limit_type:'monthly'}}},
+    {status:402, headers:{'X-RateLimit-Reset':'1, 3600'}}));
+  await w.cron();
+  t.mock.timers.setTime(Date.parse('2027-01-01T00:00Z'));
+  await w.cron();
+  assert.equal((await w.search()).quota.retryAt,'2027-01-01T00:30:00.000Z');
+  assert.equal(w.requests.length,1);
+  t.mock.timers.setTime(Date.parse('2027-01-01T00:30Z'));
+  w.reply(() => Response.json({web:{results:[]}}));
+  await w.cron();
+  assert.equal(w.requests.length,3);
+  assert.equal(w.mail.length,0);
+});
+
+test('Brave last successful request is kept and stops the next request', async t => {
+  const w = discoveryLab(t);
+  w.reply(() => Response.json({web:{results:[]}}, {headers:{
+    'X-RateLimit-Limit':'50, 1000, 100', 'X-RateLimit-Remaining':'49, 0, 99',
+    'X-RateLimit-Reset':'1, 558000, 1',
+  }}));
+  await w.cron();
+  const quota = (await w.search()).quota;
+  assert.equal(quota.reason,'provider_quota');
+  assert.equal(quota.lastSuccess,new Date().toISOString());
+  assert.equal(w.requests.length,1);
+  assert.equal(w.one('select searched_queries from discovery_search_runs').searched_queries,1);
+  assert.equal(w.mail.length,0);
+});
+
+test('Brave unlimited monthly sentinel and empty burst window do not pause the month', async t => {
+  const w = discoveryLab(t);
+  w.reply(() => Response.json({web:{results:[]}}, {headers:{
+    'X-RateLimit-Limit':'50, 0, 100', 'X-RateLimit-Remaining':'49, 0, 0',
+  }}));
+  await w.cron();
+  assert.equal(w.requests.length,2);
+  assert.equal((await w.api('/watch/history')).discoveryQuota.reason,null);
+});
+
+test('Brave prepaid credit exhaustion does not trigger a monthly paid retry', async t => {
+  const w = discoveryLab(t);
+  w.reply(() => Response.json({error:{code:'CREDIT_EXHAUSTED'}},{status:402}));
+  await w.cron();
+  t.mock.timers.setTime(Date.parse('2027-01-01T12:00Z'));
+  await w.cron();
+  const quota = (await w.search()).quota;
+  assert.equal(quota.reason,'credits_exhausted');
+  assert.equal(quota.retryAt,null);
+  assert.equal(w.requests.length,1);
+  assert.equal(w.mail.length,0);
+});
+
+test('migrated Brave counters roll over on schedule without a separate probe', async t => {
+  const w = discoveryLab(t, '2026-12-31T23:30Z');
+  w.run("insert into discovery_limits(provider,day_key,day_count,month_count,paused_until,reason) values('brave','2026-12-25',36,1800,'2027-01-01T00:00:00Z','provider_quota')");
+  await w.cron();
+  assert.equal(w.requests.length,0);
+  t.mock.timers.setTime(Date.parse('2027-01-01T00:00Z'));
+  await w.cron();
+  assert.equal(w.requests.length,2);
+  const quota = (await w.api('/watch/history')).discoveryQuota;
+  assert.equal(quota.month,2);
+  assert.equal(quota.today,2);
+  assert.equal(quota.reason,null);
+  assert.equal(w.mail.length,0);
 });
 
 test('discovery noon research shares the rate limit and honors Retry-After', async t => {
@@ -1456,9 +1569,9 @@ for (const id of ['codepath-career-ready-courses','mlt-career-prep']) {
     const status = (await a.status()).emailStatus;
     assert.ok(!status.waitingForForm.includes(id) && !status.focusIds.includes(id));
     const record = opportunities.find(p=>p.id===id);
-    assert.equal(programNotice(record,status,true,true).label,'Watch email on');
+    assert.equal(programNotice(record,status,true,true).label,'Alerts on');
     assert.equal(programNotice(record,status,true,false).action,'confirm');
-    assert.equal(programNotice(record,status,false,false).label,'Watch required');
+    assert.equal(programNotice(record,status,false,false).label,'Eligibility required');
     await l.cron();
     await l.cron();
     assert.deepEqual(l.mail.map(m=>m.to),[a.email]);
@@ -1593,12 +1706,15 @@ test('access messages distinguish first use from return and keep credentials sep
       assert.ok(part.includes(url));
       assert.ok(part.includes('Remember this device for 30 days'));
       assert.ok(part.includes('Sign in with email'));
+      assert.ok(part.includes('#recover'));
+      assert.ok(part.includes('Email me a sign-in link'));
+      if (!returning) assert.ok(part.includes('choose Invite code'));
       assert.ok(part.includes('sign out'));
       assert.equal(part.includes(code), !returning);
       assert.equal(part.includes('Activate email alerts'), !returning);
       assert.equal(part.includes('7 days'), !returning);
       assert.equal(part.includes('15 minutes'), returning);
-      assert.ok(part.includes(returning ? 'Open my workspace' : 'Continue to My Focus'));
+      assert.ok(part.includes(returning ? 'Open my workspace' : 'Continue to Alerts'));
     }
     assert.throws(() => buildAccessEmail({ kind, url: returning ? invitation : recovery, code }));
   }
@@ -2333,6 +2449,26 @@ test('a failed diagnostic write cannot requeue or duplicate an accepted email', 
   assert.doesNotMatch(JSON.stringify(warnings),/@|token/i);
 });
 
+test('manual lock allows previews and scheduled delivery but rejects both admin send paths', async t => {
+  const {l,path} = await manualCandidate(t);
+  l.env.MANUAL_OPPORTUNITY_SENDS_PAUSED = 'true';
+  const preview = await l.api(path,{dryRun:true});
+  assert.equal(preview.preview.count,1);
+  assert.equal((await l.request(path,{dryRun:false,confirmation:{...preview.preview,sourceVerified:true}})).status,409);
+  assert.equal((await l.request('/delivery/run',{dryRun:false,force:true})).status,409);
+  assert.equal(l.mail.length,0);
+  await l.cron();
+  assert.equal(l.mail.length,1);
+});
+
+test('a refreshed page cannot make an old opening new again for a Watch', async t => {
+  const {l,id} = await manualCandidate(t);
+  l.run('update alert_candidates set created_at=? where id=?',iso(-30),id);
+  l.run('update program_alert_states set last_changed_at=? where program_id=?',iso(-1),program);
+  await l.cron();
+  assert.equal(l.mail.length,0);
+});
+
 test('release pause blocks manual, scheduled and setup emails while monitoring and previews remain live', async t => {
   const {l,path} = await manualCandidate(t);
   l.env.OPPORTUNITY_EMAIL_PAUSED = 'true';
@@ -2355,6 +2491,12 @@ test('release pause blocks manual, scheduled and setup emails while monitoring a
   await worker.scheduled({cron:'*/30 * * * *',scheduledTime:Date.now()},l.env,{waitUntil:p=>tasks.push(p)});
   await Promise.all(tasks);
   assert.ok(l.one('select id from source_checks where program_id=?',second));
+  assert.ok(l.one("select id from notification_decisions where outcome='delivery_paused'"));
+  const health = (await l.api('/watch/history')).automationHealth;
+  assert.equal(health.pausedRuns,1);
+  assert.equal(health.sent,0);
+  assert.equal(health.paused,true);
+  assert.equal((await l.api('/watch/status')).automationHealth,undefined);
   assert.equal(l.mail.length,0);
   assert.equal(l.batches().length,0);
 });

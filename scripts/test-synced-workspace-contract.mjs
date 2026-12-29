@@ -29,11 +29,12 @@ const betaAlertSource = mainSource.slice(
   mainSource.indexOf('function BetaAlertSystem('),
   mainSource.indexOf('function watchSetupMatches('),
 );
-assert.match(
-  mainSource,
-  /<BetaAlertSystem[\s\S]*?accessCode=\{accessCode\}[\s\S]*?\/>/,
-  'AlertSetupPanel must pass the active invite code into BetaAlertSystem.',
-);
+const alertForms = mainSource.split('<BetaAlertSystem ').slice(1);
+assert.equal(alertForms.length, 2, 'Onboarding and the shared preferences editor each render one alert form.');
+for (const form of alertForms) {
+  assert.match(form.split('/>')[0], /accessCode=\{activeAccessCode\}/,
+    'Each form must authenticate with the active workspace code.');
+}
 assert.match(
   mainSource,
   /await postJson\(watchEndpoint,[\s\S]*?accessCode,[\s\S]*?source: 'applyfirst-watch-request'/,

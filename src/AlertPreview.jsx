@@ -24,7 +24,7 @@ function DeliveryList({ rows, variants }) {
   );
 }
 
-export default function AlertPreview({ result, candidate, busy, onClose, onConfirm }) {
+export default function AlertPreview({ locked, result, candidate, busy, onClose, onConfirm }) {
   const { preview, variants = [], deliveries = [], blockedReason } = result;
   const [selected, setSelected] = useState(0);
   const [seen, setSeen] = useState([0]);
@@ -46,8 +46,8 @@ export default function AlertPreview({ result, candidate, busy, onClose, onConfi
   const message = variants[selected];
   const complete = ready.length === preview.count && variants.reduce((n, v) => n + v.count, 0) === ready.length;
   const reviewed = variants.every((_, i) => seen.includes(i));
-  const canConfirm = complete && reviewed && verified && !busy && !expired;
-  const label = ready.length ? 'Send ' + count : 'Approve without sending';
+  const canConfirm = !(locked && ready.length) && complete && reviewed && verified && !busy && !expired;
+  const label = locked && ready.length ? 'Sending paused' : ready.length ? 'Send ' + count : 'Approve without sending';
   function confirm() {
     if (!canConfirm || Date.now() >= preview.expiresAt) { setExpired(true); return; }
     const question = ready.length

@@ -128,9 +128,9 @@ assert.equal(subscription.active, true);
 assert.ok(subscription.readyIds.includes(id));
 assert.ok(!subscription.focusIds.includes(id));
 const program = reviewed.find(p => p.id === id);
-assert.equal(programNotice(program, subscription, false).label, 'Watch required');
+assert.equal(programNotice(program, subscription, false).label, 'Eligibility required');
 assert.equal(programNotice(program, subscription, true, false).action, 'confirm');
-assert.equal(programNotice(program, subscription, true, true).label, 'Watch email on');
+assert.equal(programNotice(program, subscription, true, true).label, 'Alerts on');
 assert.equal(programNotice(program, { ...subscription, opportunityEmailPaused: true }, true, true).label, 'Delivery paused');
 assert.equal(programNotice(program, null, true, true).label, 'Email unverified');
 assert.equal(programNotice(program, { ...subscription, readyIds: [] }, true, true).label, 'Monitoring only');
@@ -146,7 +146,22 @@ assert.equal(canOfferWatchEmail(program, { ...subscription, active: false }, fal
 for (const override of [{ active: true }, { readyIds: [] }, { waitingForForm: [regular.id] }]) {
   assert.equal(canOfferWatchEmail(regular, { ...inactive, ...override }, true, prefs), false);
 }
-assert.equal(programNotice(regular, { ...subscription, focusIds: [regular.id] }, false).label, 'My Focus match');
+assert.equal(programNotice(regular, { ...subscription, focusIds: [regular.id] }, false).label, 'Preference match');
+const matched = { ...subscription, focusIds: [regular.id] };
+assert.equal(programNotice(regular, matched, false).covered, true);
+assert.equal(programNotice(regular, { ...matched, opportunityEmailPaused: true }, false).covered, true);
+for (const override of [{ active: false }, { readyIds: [] }, { classConflicts: [regular.id] }, { focusIds: [] }]) {
+  assert.ok(!programNotice(regular, { ...matched, ...override }, false).covered);
+}
+assert.ok(!programNotice(program, subscription, true, false).covered);
+assert.equal(programNotice(program, subscription, true, true).covered, true);
+assert.equal(programNotice(program, subscription, true, true).alertsOn, true);
+assert.ok(!programNotice(regular, matched, false).alertsOn, 'Automatic matches are independent of explicit follows');
+assert.ok(!programNotice(program, subscription, true, false).alertsOn);
+for (const override of [{ active:false }, { opportunityEmailPaused:true }, { readyIds:[] }, { classConflicts:[program.id] }]) {
+  assert.ok(!programNotice(program, { ...subscription, ...override }, true, true).alertsOn);
+}
+assert.ok(!programNotice(program, subscription, true, true, { relevance: 'not_eligible', relevanceSource: 'explicit' }).covered);
 const key = confirmationKey(id);
 const watch = (watching, eligibilityKey) => worker.fetch(new Request('https://example.invalid/analytics/program-watches', {
   method: 'POST', headers: { 'Content-Type': 'application/json' },

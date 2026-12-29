@@ -6,22 +6,43 @@ import './program-filters.css';
 const recommendations = { recommended: 'Recommended programs', foundation: 'Prep resources' };
 const years = ['Freshman', 'Sophomore', 'Junior', 'All class years'];
 
-function QuickSelect({ label, value, options, labels, onChange }) {
+const mobileQuery = window.matchMedia('(max-width: 710px)');
+const isMobile = () => mobileQuery.matches;
+function subscribeMobile(listener) {
+  mobileQuery.addEventListener('change', listener);
+  return () => mobileQuery.removeEventListener('change', listener);
+}
+
+function QuickSelect({ label, value, options, labels, onChange, drawer = false }) {
+  const year = label === 'Class year';
+  const active = value !== 'all';
   return (
-    <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
-      <option value="all">{label}</option>
-      {options.map(key => <option key={key} value={key}>{labels[key] ?? key}</option>)}
-    </select>
+    <span className="pf-quick" data-active={active}>
+      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+        {year ? <path d="m2 9 10-5 10 5-10 5L2 9Zm4 2v5q6 5 12 0v-5m4-2v7" />
+          : <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>}
+      </svg>
+      <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
+        <option value="all">{drawer || active ? (year ? 'Any class year' : 'Any status') : label}</option>
+        {options.map(key => <option key={key} value={key}>{labels[key] ?? key}</option>)}
+      </select>
+      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+    </span>
   );
 }
 
 export default function ProgramFilters({
-  query, onSearch, classYear, setClassYear, status, setStatus, internal,
+  query, onSearch, internal,
   filters, onApply, onClear, baseResults, categories,
 }) {
   const dialog = useRef(null);
   const [draft, setDraft] = useState(null);
+  const mobile = React.useSyncExternalStore(subscribeMobile, isMobile);
   const fields = [
+    ...(mobile ? [
+      {key:'classYear', label:'Class year', options:years, labels:{ 'All class years':'Open to all years' }},
+      {key:'status', label:'Status', options:filterOptions.status, labels:statusLabels},
+    ] : []),
     { key: 'roleTrack', label: 'Role track', options: filterOptions.roleTracks },
     { key: 'category', label: 'Opportunity type', options: categories },
     { key: 'timing', label: 'Timing', options: filterOptions.timing },
@@ -33,6 +54,7 @@ export default function ProgramFilters({
   const active = fields.filter(({ key }) => filters[key] !== 'all');
   const count = draft && baseResults.filter(item => matchesAdvanced(item, draft, internal)).length;
 
+  const { classYear, status } = filters;
   function open() {
     setDraft(filters);
     dialog.current.showModal();
@@ -52,13 +74,17 @@ export default function ProgramFilters({
             <circle cx="10" cy="10" r="7" /><path d="m15.5 15.5 5 5" />
           </svg>
           <input type="search" aria-label="Search programs" value={query} onChange={event => onSearch(event.target.value)}
-            placeholder="Search programs or companies" />
+            placeholder="Search programs" />
           <span aria-hidden="true">Search</span>
         </label>
-        <QuickSelect label="Class year" value={classYear} onChange={setClassYear}
-          options={years} labels={{ 'All class years': 'Open to all years' }} />
-        <QuickSelect label="Status" value={status} onChange={setStatus}
-          options={filterOptions.status} labels={statusLabels} />
+        {!mobile && (
+          <>
+            <QuickSelect label="Class year" value={classYear} onChange={classYear => onApply({...filters, classYear})}
+              options={years} labels={{ 'All class years': 'Open to all years' }} />
+            <QuickSelect label="Status" value={status} onChange={status => onApply({...filters, status})}
+              options={filterOptions.status} labels={statusLabels} />
+          </>
+        )}
         <button type="button" className="pf-primary" onClick={open} aria-haspopup="dialog" aria-controls="advanced-filters">
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M2 7h5m6 0h9M2 17h10m6 0h4" /><circle cx="10" cy="7" r="3" /><circle cx="15" cy="17" r="3" />
@@ -88,15 +114,20 @@ export default function ProgramFilters({
           <div className="pf-fields">
             {fields.map(({ key, label, options, labels }) => (
               <label key={key}>{label}
-                <select value={draft?.[key] ?? 'all'} onChange={event => setDraft({ ...draft, [key]: event.target.value })}>
-                  <option value="all">Any</option>
-                  {options.map(value => <option value={value} key={value}>{labels?.[value] ?? value}</option>)}
-                </select>
+                {key === 'classYear' || key === 'status' ? (
+                  <QuickSelect drawer label={label} options={options} labels={labels}
+                    value={draft?.[key] ?? 'all'} onChange={value => setDraft({ ...draft, [key]: value })} />
+                ) : (
+                  <select value={draft?.[key] ?? 'all'} onChange={event => setDraft({ ...draft, [key]: event.target.value })}>
+                    <option value="all">Any</option>
+                    {options.map(value => <option value={value} key={value}>{labels?.[value] ?? value}</option>)}
+                  </select>
+                )}
               </label>
             ))}
           </div>
           <div className="pf-actions">
-            <button type="button" className="pf-link" onClick={() => setDraft(defaultFilters)}>Reset filters</button>
+            <button type="button" className="pf-link" onClick={() => setDraft(mobile ? defaultFilters : {...defaultFilters, classYear, status})}>Reset filters</button>
             <button type="submit" className="pf-primary" aria-live="polite">
               Show {count} {count === 1 ? 'program' : 'programs'}
             </button>

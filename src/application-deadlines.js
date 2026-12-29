@@ -83,3 +83,10 @@ export function applicationDateFromText(text) {
   const candidates = final.size ? final : ordinary;
   return candidates.size === 1 ? [...candidates][0] : '';
 }
+
+// Do not assign a precise cutoff to a date with an unknown time zone.
+// After the last possible local day, ask for confirmation of a new cycle.
+export function pastApplicationDate(item, now = Date.now()) {
+  const date = usableDeadline(item.deadline, item.id || item.programId);
+  return Boolean(date) && deadlineTimestamp(date) + 36 * 3600000 <= now;
+}

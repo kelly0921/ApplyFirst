@@ -27,18 +27,22 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin);
-  await page.getByRole('heading', { level: 1, name: /Find selective programs/ }).waitFor();
-  await page.getByRole('link', { name: 'Access my workspace', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Have an invite code?' }).fill('invalid-test-code');
-  await page.getByRole('button', { name: 'Open ApplyFirst', exact: true }).click();
-  await page.getByRole('alert').filter({ hasText: 'Enter the invite code from your ApplyFirst email.' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: /Discover opportunities before they/ }).waitFor();
+  await page.getByRole('navigation', { name: 'Account access', exact: true })
+    .getByRole('button', { name: 'Sign in', exact: true }).click();
+  const signIn = page.getByRole('dialog', { name: 'Sign in to ApplyFirst', exact: true });
+  await signIn.getByRole('tab', { name: /Invite code/ }).click();
+  await signIn.getByRole('textbox', { name: 'Enter the code in your invitation email', exact: true }).fill('invalid-test-code');
+  await signIn.getByRole('button', { name: 'Continue with code', exact: true }).click();
+  await signIn.getByRole('alert').filter({ hasText: 'Enter the invite code from your ApplyFirst email.' }).waitFor();
+  await signIn.getByRole('button', { name: 'Close sign in', exact: true }).click();
   await page.screenshot({ path: `${artifacts}landing-desktop.png`, fullPage: true });
   await page.getByRole('navigation', { name: 'ApplyFirst policies and contact', exact: true })
     .getByRole('link', { name: 'Privacy & Data Use', exact: true }).click();
   await page.getByRole('heading', { level: 1, name: 'What ApplyFirst Collects and Why.', exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin);
-  await page.getByRole('heading', { level: 1, name: /Find selective programs/ }).waitFor();
+  await page.getByRole('heading', { level: 1, name: /Discover opportunities before they/ }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'Mobile page overflows horizontally');
   await page.screenshot({ path: `${artifacts}landing-mobile.png`, fullPage: true });
   assert.deepEqual(errors, [], 'Browser runtime errors');

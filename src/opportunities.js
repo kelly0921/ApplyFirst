@@ -83,7 +83,7 @@ export function getOpportunityTracks(opportunity) {
     tracks.add('Quant / Finance');
   }
 
-  if (signal.match(/software|engineering|developer|technical|code|coding|open source|computer science|web|ai|cybersecurity|data/)) {
+  if (signal.match(/software|engineering|developer|technical|code|coding|open source|computer science|web|\bai\b|artificial intelligence|cybersecurity|data/)) {
     tracks.add('Software Engineering');
   }
 
