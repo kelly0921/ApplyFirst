@@ -16,4 +16,6 @@ The research log is a long mixed-use page. It combines dated handoffs, repeated 
 
 Run the December 17–28 handoffs twice in preview. Require zero new duplicates on replay, no personal job-search blocks, no status regression on older evidence and no student events. Test reordered events, partial scans, a deleted block, expired grants, rate limits, malformed URLs, a changed deadline and a reopened cycle. Record run duration, scanned and skipped blocks, matched IDs, collisions, pending reviews, last successful poll and oldest unresolved item. Reconcile the counts in Admin before enabling writes. No new search subscriptions are required. Keep within existing Worker and API quotas.
 
+For a compact offline result, run `npm run research:intake:preview -- --summary` (optionally followed by a fixture path). It prints JSON with `mode`, `totalCandidates`, `newProposals`, `replayNewProposals`, `liveWrites`, `studentEvents` and `sourceVerificationPerformed`, matching the full preview for the same input. It reads no Notion data and writes no files, queue entries or notifications; the default full output is unchanged.
+
 The proposal is not enabled. Setup requires a scoped Notion connection and a decision on the structured handoff format.
