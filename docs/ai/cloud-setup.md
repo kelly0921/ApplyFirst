@@ -28,6 +28,8 @@ npm run agent:browser:test
 
 Build first with `npm run build`. The smoke script starts and stops its own local preview server, opens a fresh browser context, blocks requests to other origins, checks the desktop landing page, invalid-code validation, privacy navigation and mobile overflow, and saves screenshots to ignored `.agent-artifacts/`. It does not test production login or delivery. If a compatible Chromium is already installed, set `APPLYFIRST_CHROMIUM_PATH` to its executable. A missing browser or OS dependency is a failed prerequisite, not a passed browser test.
 
+The observed Claude cloud image includes Chromium at `/opt/pw-browsers/chromium`. When the normal Playwright download is blocked, check that executable exists, then use `APPLYFIRST_CHROMIUM_PATH=/opt/pw-browsers/chromium npm run agent:browser:test`. This tests against the image's browser version; it does not prove the pinned downloaded browser works. Keep network restrictions intact.
+
 Pinned tools: Context7 CLI 0.13.9, Playwright CLI 0.1.27 and Playwright 1.66.1 for the smoke script. Playwright CLI itself depends on a pinned alpha Playwright version; it is optional and separate from the stable smoke runner. Update pins deliberately and regenerate the tools lockfile. Check Context7 help before account setup; installation does not establish a login, MCP connection, or permission to send private project data. Use documentation retrieval only when a task needs it.
 
 ## Connect Claude Code in the cloud
@@ -37,6 +39,10 @@ Pinned tools: Context7 CLI 0.13.9, Playwright CLI 0.1.27 and Playwright 1.66.1 f
 3. Select this repository and the setup branch for the first verification session. Until merged, these files do not exist on `main`.
 4. Use a cloud environment with Node 24 and limited network access. Configure its startup commands to install with the committed root lockfile. Run the checks in the task itself and retain the outcome. Add the optional tools only for tasks that need them.
 5. Start a bounded verification task using the prompt below. Confirm that the session reads the shared instructions and reports its actual branch, commit and checks. Cloud credentials and connections must be configured separately from local desktop settings.
+
+For the current Claude image, use the contents of [claude-cloud-setup.sh](../../tools/agents/claude-cloud-setup.sh) as the environment startup script. It handles startup from the parent folder, selects the image's `/opt/node24` runtime, falls back to `/opt/nvm`, and installs only root dependencies. The runtime selection uses symlinks inside the disposable cloud user's home; this is not a setup script for a personal computer or GitHub CI. Keep a full copy in the environment while this PR is unmerged, because a session starting from `main` does not yet have the script. Validate startup in a fresh session after changing it.
+
+In the task's Add > Plugins menu, switch off unrelated personal-data connectors before starting a code-only check. Selecting a repository does not necessarily remove account connectors from the task. This menu selection does not revoke the underlying account connection. Leave the configured permission mode and network protection in place.
 
 Suggested first task (substitute the setup PR number):
 

@@ -15,6 +15,7 @@ try {
   browser = await chromium.launch({ headless: true,
     ...(process.env.APPLYFIRST_CHROMIUM_PATH ? { executablePath: process.env.APPLYFIRST_CHROMIUM_PATH } : {}) });
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
+  context.setDefaultTimeout(10000);
   const blocked = new Set();
   await context.route('**/*', route => {
     const url = new URL(route.request().url());
@@ -32,8 +33,9 @@ try {
   await page.getByRole('button', { name: 'Open ApplyFirst', exact: true }).click();
   await page.getByRole('alert').filter({ hasText: 'Enter the invite code from your ApplyFirst email.' }).waitFor();
   await page.screenshot({ path: `${artifacts}landing-desktop.png`, fullPage: true });
-  await page.getByRole('link', { name: 'Privacy & Data Use', exact: true }).click();
-  await page.getByRole('heading', { level: 1, name: /Privacy/ }).waitFor();
+  await page.getByRole('navigation', { name: 'ApplyFirst policies and contact', exact: true })
+    .getByRole('link', { name: 'Privacy & Data Use', exact: true }).click();
+  await page.getByRole('heading', { level: 1, name: 'What ApplyFirst Collects and Why.', exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin);
   await page.getByRole('heading', { level: 1, name: /Find selective programs/ }).waitFor();

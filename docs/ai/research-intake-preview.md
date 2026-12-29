@@ -12,7 +12,7 @@ Each candidate requires nonempty `recordKey`, `organization`, `programName`, `ed
 
 Organization and program form a family; edition and region distinguish identities. Names are normalized for whitespace, Unicode compatibility and case. URLs preserve meaningful query strings. A reused record key for a different identity is a conflict. Older evidence cannot propose an update to a newer exact match. Equal evidence dates with different facts create a review proposal; the planner cannot resolve which is correct.
 
-Receipts include source, record key, observation date, access state, identity and facts. Proposal IDs deduplicate the same identity, facts and outcome across repeated observations. Unresolved items do not receive a successful receipt. Caller inputs are cloned, not mutated. This state is for replay testing only; it is not an authenticated database or production cursor.
+Receipts include source, record key, observation date, access state, identity and facts. Proposal IDs deduplicate the same identity, facts and outcome across repeated observations. Preview observation watermarks retain the newest accepted date even when repeated facts need no new proposal. Stale checks include existing records, pending proposals, prior observations and the whole batch. Record-key collision checks also include pending work and the whole batch, independent of order. Unresolved items retain an unambiguous existing decision but receive no successful receipt or new watermark. Caller inputs are cloned, not mutated. This state is for replay testing only; it is not an authenticated database or production cursor.
 
 ## Before live ingestion
 

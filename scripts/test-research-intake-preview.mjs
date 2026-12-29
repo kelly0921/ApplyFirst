@@ -71,3 +71,54 @@ test('an inaccessible observation can be retried when its evidence changes', () 
   const recovered = run(one({ verified: true, sourceAccess: 'accessible' }), blocked.state);
   assert.equal(recovered.results[0].action, 'unchanged');
 });
+
+test('pending and same-batch evidence prevent older proposals in either order', () => {
+  const fresh = { ...fixture.payload.candidates[0], recordKey: 'future', edition: '2030' };
+  const stale = { ...fresh, observedAt: '2026-11-01', applicationStatus: 'closed' };
+  const payload = candidates => ({ schema: 'applyfirst.research.v1', candidates });
+  const first = run(payload([fresh]), {}, []);
+  const later = run(payload([stale]), first.state, []);
+  assert.equal(later.results[0].action, 'ignored_stale');
+  assert.equal(later.newProposals, 0);
+  for (const candidates of [[fresh, stale], [stale, fresh]]) {
+    const result = run(payload(candidates), {}, []);
+    assert.equal(result.newProposals, 1);
+    assert.equal(result.results.filter(x => x.action === 'ignored_stale').length, 1);
+  }
+});
+
+test('record-key collisions include the whole batch and pending proposals', () => {
+  const base = fixture.payload.candidates[0];
+  const records = [base, { ...base, edition: '2028' }, { ...base, region: 'Canada' }];
+  for (const candidates of [records, [...records].reverse()]) {
+    const result = run({ schema: 'applyfirst.research.v1', candidates }, {}, []);
+    assert.ok(result.results.every(x => x.action === 'needs_review' && x.reason === 'record_key_collision'));
+    assert.equal(result.state.receipts.length, 0);
+  }
+  const first = run(one({}), {}, []);
+  const conflict = run(one({ edition: '2028' }), first.state, []);
+  assert.equal(conflict.results[0].reason, 'record_key_collision');
+  const replayWithCollision = run({ schema: 'applyfirst.research.v1', candidates: records }, first.state, []);
+  assert.ok(replayWithCollision.results.every(x => x.reason === 'record_key_collision'));
+});
+
+test('unverified observations retain an unambiguous existing decision', () => {
+  const candidate = { ...fixture.payload.candidates[1], verified: false, sourceAccess: 'inaccessible', observedAt: '2026-11-01' };
+  const result = run({ schema: 'applyfirst.research.v1', candidates: [candidate] });
+  assert.equal(result.results[0].action, 'needs_review');
+  assert.equal(result.results[0].existingId, fixture.existing[1].id);
+  assert.equal(result.results[0].preservedDecision, 'rejected');
+});
+
+test('newer repeated facts still advance the preview evidence watermark', () => {
+  const first = run(one({ observedAt: '2026-12-30' }));
+  assert.equal(first.newProposals, 0);
+  const stale = run(one({ observedAt: '2026-12-29', applicationStatus: 'closed' }), first.state);
+  assert.equal(stale.results[0].action, 'ignored_stale');
+  assert.equal(stale.newProposals, 0);
+  const pending = run(one({ recordKey: 'future', edition: '2030' }), {}, []);
+  const observedAgain = run(one({ recordKey: 'future', edition: '2030', observedAt: '2026-12-30' }), pending.state, []);
+  assert.equal(observedAgain.newProposals, 0);
+  const olderChange = run(one({ recordKey: 'future', edition: '2030', observedAt: '2026-12-29', applicationStatus: 'closed' }), observedAgain.state, []);
+  assert.equal(olderChange.results[0].action, 'ignored_stale');
+});
