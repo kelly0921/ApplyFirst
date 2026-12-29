@@ -87,13 +87,28 @@ jobs:
           display_report: 'false'
           claude_args: >-
             --max-turns 30
-            --allowedTools 'Read,Glob,Grep,Edit(scripts/preview-research-intake.mjs),Edit(scripts/test-research-intake-preview.mjs),Edit(scripts/test-research-intake-cli.mjs),Write(scripts/test-research-intake-cli.mjs),Edit(docs/NOTION_RESEARCH_INTAKE.md),Bash(npm ci --ignore-scripts --no-audit --no-fund),Bash(npm run agent:check),Bash(npm run research:intake:test),Bash(node --test scripts/test-research-intake-cli.mjs),Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:refs/heads/claude/af-issue-7),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr edit:*),Bash(gh issue view:*),Bash(gh run view:*)'
+            --allowedTools 'Read,Glob,Grep,Edit(/scripts/preview-research-intake.mjs),Edit(/scripts/test-research-intake-preview.mjs),Edit(/scripts/test-research-intake-cli.mjs),Edit(/docs/NOTION_RESEARCH_INTAKE.md),Bash(npm ci --ignore-scripts --no-audit --no-fund),Bash(npm run agent:check),Bash(npm run research:intake:test),Bash(node --test scripts/test-research-intake-cli.mjs),Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin HEAD:refs/heads/claude/af-issue-7),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr edit:*),Bash(gh issue view:*),Bash(gh run view:*)'
       - name: Record result without exposing model logs
         if: always() && steps.prepare.outputs.run_claude == 'true'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           BUILDER_OUTCOME: ${{ steps.builder.outcome }}
+          BUILDER_EXECUTION_FILE: ${{ steps.builder.outputs.execution_file }}
         with:
           script: |
             const pilot = require(`${process.env.RUNNER_TEMP}/applyfirst-pilot-controller.cjs`);
-            await pilot.finish({ github, context, core }, process.env.BUILDER_OUTCOME);
+            let diagnostics = { available: false };
+            const file = process.env.BUILDER_EXECUTION_FILE;
+            if (file) {
+              try {
+                const fs = require('fs');
+                const path = require('path');
+                const real = fs.realpathSync(file);
+                const root = fs.realpathSync(process.env.RUNNER_TEMP) + path.sep;
+                if (real.startsWith(root) && fs.statSync(real).size <= 10000000) {
+                  diagnostics = pilot.summarizeExecution(JSON.parse(fs.readFileSync(real, 'utf8')));
+                }
+              } catch { /* Never print raw model output or exception payloads. */ }
+            }
+            core.info(JSON.stringify(diagnostics));
+            await pilot.finish({ github, context, core }, process.env.BUILDER_OUTCOME, diagnostics);

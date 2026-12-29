@@ -199,3 +199,70 @@ test('current native summary supersedes old findings and timestamps separate rep
   const next = pilot.summarySignal({ ...h.summary, updated_at: '2026-12-29T18:05:00Z' }, pr);
   assert.notEqual(first.key, next.key);
 });
+
+test('owner recovery preserves the first attempt and consumes the existing repair budget', () => {
+  const retry = { kind: 'build_retry', key: 'comment:recover1' };
+  const blocked = { ...buildState(), phase: 'blocked_builder_or_scope', runUrl: 'https://github.com/kelly0921/ApplyFirst/actions/runs/123' };
+  let result = pilot.transition(blocked, retry);
+  assert.equal(result.action, 'build');
+  assert.equal(result.state.repairs, 1);
+  assert.deepEqual(result.state.recoveryRuns, [blocked.runUrl]);
+  assert.ok(result.state.events.includes(start.key));
+  assert.equal(pilot.transition(result.state, retry).action, 'none');
+  assert.equal(pilot.transition(result.state, { ...retry, key: 'while-active' }).action, 'none');
+  result = pilot.transition({ ...result.state, phase: 'blocked_builder_or_scope' }, { ...retry, key: 'comment:recover2' });
+  assert.equal(result.state.repairs, 2);
+  assert.equal(pilot.transition({ ...result.state, phase: 'blocked_builder_or_scope' }, { ...retry, key: 'comment:recover3' }).action, 'none');
+  assert.equal(pilot.transition({ ...blocked, head: pr.head.sha }, retry).action, 'none');
+  assert.equal(pilot.transition(pilot.initialState(), retry).action, 'none');
+  const payload = { action: 'created', repository: repo, issue: { number: 7 }, sender: { login: 'kelly0921', type: 'User' }, comment: { id: 70, body: '@claude /applyfirst-pilot-recover' } };
+  assert.equal(pilot.signalFor('issue_comment', payload).kind, 'build_retry');
+  assert.equal(pilot.signalFor('issue_comment', { ...payload, sender: { login: 'visitor', type: 'User' } }), null);
+  assert.equal(pilot.signalFor('issue_comment', { ...payload, action: 'edited' }), null);
+});
+
+function recoveryHarness() {
+  const h = harness({ ...buildState(), phase: 'blocked_builder_or_scope', runUrl: 'https://github.com/kelly0921/ApplyFirst/actions/runs/123' });
+  h.context.payload.issue.number = 7;
+  h.context.payload.comment.body = '@claude /applyfirst-pilot-recover';
+  h.github.rest.pulls.list = async () => ({ data: [] });
+  h.github.rest.actions.getWorkflowRun = async () => ({ data: { status: 'completed' } });
+  h.github.rest.repos = { getBranch: async () => { const e = new Error('Not found'); e.status = 404; throw e; } };
+  return h;
+}
+
+test('recovery verifies the prior run ended and no partial remote branch exists before claiming work', async () => {
+  const h = recoveryHarness();
+  await pilot.prepare(h);
+  assert.equal(h.outputs.run_claude, 'true');
+  assert.equal(h.outputs.operation, 'build');
+  assert.equal(pilot.parseState(h.saved.body).repairs, 1);
+  for (const kind of ['active', 'branch', 'api_error']) {
+    const blocked = recoveryHarness();
+    if (kind === 'active') blocked.github.rest.actions.getWorkflowRun = async () => ({ data: { status: 'in_progress' } });
+    if (kind === 'branch') blocked.github.rest.repos.getBranch = async () => ({ data: { name: pilot.BRANCH } });
+    if (kind === 'api_error') blocked.github.rest.repos.getBranch = async () => { const e = new Error('Forbidden'); e.status = 403; throw e; };
+    await assert.rejects(pilot.prepare(blocked));
+    assert.equal(blocked.outputs.run_claude, 'false');
+    assert.equal(pilot.parseState(blocked.saved.body).repairs, 0);
+  }
+});
+
+test('an existing pilot PR prevents initial-build recovery', async () => {
+  const h = recoveryHarness();
+  h.github.rest.pulls.list = async () => ({ data: [pr] });
+  h.github.rest.actions.getWorkflowRun = async () => { throw new Error('Must not recover when PR exists'); };
+  await pilot.prepare(h);
+  assert.equal(h.outputs.run_claude, 'false');
+  assert.equal(pilot.parseState(h.saved.body).repairs, 0);
+});
+
+test('builder diagnostics expose only counts and fixed tool names, never transcript or inputs', () => {
+  const secret = 'private-value-that-must-not-appear';
+  const result = pilot.summarizeExecution([{ type: 'assistant', message: secret }, { type: 'result', num_turns: 17,
+    result: secret, permission_denials: [{ tool_name: 'Edit', tool_input: { file_path: secret, text: secret } },
+      { tool_name: 'Bash', tool_input: { command: secret } }, { tool_name: secret }] }]);
+  assert.deepEqual(result, { available: true, permissionDenials: 3, deniedTools: { Edit: 1, Bash: 1, other: 1 }, turns: 17 });
+  assert.equal(JSON.stringify(result).includes(secret), false);
+  assert.deepEqual(pilot.summarizeExecution({ result: secret }), { available: false });
+});
