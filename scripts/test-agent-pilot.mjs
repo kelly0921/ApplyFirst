@@ -9,10 +9,10 @@ const buildState = () => pilot.transition(pilot.initialState(), start).state;
 const sig = (kind, key, head = pr.head.sha) => ({ kind, key, head });
 
 test('only the repository owner can start the one configured issue', () => {
-  const event = { repository: repo, issue: { number: 7 }, sender: { login: 'kelly0921', type: 'User' },
+  const event = { action: 'created', repository: repo, issue: { number: 7 }, sender: { login: 'kelly0921', type: 'User' },
     comment: { id: 1, body: '@claude /applyfirst-pilot' } };
   assert.equal(pilot.signalFor('issue_comment', event)?.kind, 'build');
-  for (const change of [{ issue: { number: 8 } }, { sender: { login: 'visitor', type: 'User' } },
+  for (const change of [{ action: 'edited' }, { issue: { number: 8 } }, { sender: { login: 'visitor', type: 'User' } },
     { repository: { full_name: 'another/repo' } }, { comment: { id: 1, body: 'quoted @claude /applyfirst-pilot' } }]) {
     assert.equal(pilot.signalFor('issue_comment', { ...event, ...change }), null);
   }
@@ -100,7 +100,7 @@ test('coalesced events reconcile the latest current-head CI and review receipts'
   const listCommentsForReview = () => {};
   const github = { rest: { actions: { listWorkflowRuns: async () => ({ data: { workflow_runs: [
     { ...run, id: 4, run_number: 4, conclusion: 'failure' }, run,
-  ] } }) }, pulls: { listReviews, listCommentsForReview } },
+  ] } }) }, pulls: { listReviews, listCommentsForReview }, issues: { listComments: () => {} } },
   paginate: async method => method === listReviews ? [{ ...review, id: 7, commit_id: 'old' }, review] : [] };
   const signals = await pilot.latestSignals(github, pr);
   assert.deepEqual(signals.map(s => s.kind), ['ci_pass', 'review_clear']);
@@ -114,11 +114,88 @@ test('a newer unfinished CI attempt does not reuse an older passing receipt', as
   const github = { rest: { actions: { listWorkflowRuns: async () => ({ data: { workflow_runs: [
     { id: 1, run_number: 1, run_attempt: 1, status: 'completed', conclusion: 'success' },
     { id: 2, run_number: 2, run_attempt: 1, status: 'in_progress', head_sha: pr.head.sha, head_repository: repo },
-  ] } }) }, pulls: { listReviews } }, paginate: async () => [] };
+  ] } }) }, pulls: { listReviews }, issues: { listComments: () => {} } }, paginate: async () => [] };
   const signals = await pilot.latestSignals(github, pr);
   assert.equal(signals[0].kind, 'ci_pending');
   let state = pilot.transition(buildState(), sig('ci_pass', 'ci:old')).state;
   state = pilot.transition(state, signals[0]).state;
   state = pilot.transition(state, sig('review_clear', 'review:new')).state;
   assert.notEqual(state.phase, 'ready_for_human_review');
+});
+
+test('versioned native Codex summaries bind clean results and pending resets to a head', () => {
+  const comment = result => ({ id: 20, user: { login: pilot.CODEX, type: 'Bot' },
+    body: `<!-- codex-review-state:v1 ${JSON.stringify({ code_review: result })} -->` });
+  const receipt = { commit_sha: pr.head.sha, status: 'completed', has_any_findings: false, has_unresolved_findings: false };
+  const clean = pilot.summarySignal(comment(receipt), pr);
+  assert.equal(clean.kind, 'review_clear');
+  assert.equal(pilot.summarySignal(comment({ ...receipt, commit_sha: 'old' }), pr), null);
+  assert.equal(pilot.summarySignal({ ...comment(receipt), user: { login: 'visitor', type: 'User' } }, pr), null);
+  assert.equal(pilot.summarySignal(comment({ ...receipt, status: 'running' }), pr).kind, 'review_pending');
+  assert.equal(pilot.summarySignal(comment({ ...receipt, has_any_findings: true, has_unresolved_findings: true }), pr).kind, 'review_findings');
+  const payload = { action: 'edited', repository: repo, issue: { number: pr.number, pull_request: {} }, sender: { login: pilot.CODEX }, comment: comment(receipt) };
+  assert.equal(pilot.signalFor('issue_comment', payload, pr).kind, 'review_clear');
+});
+
+function harness(state, currentPR = pr) {
+  const saved = { id: 90, user: { login: 'github-actions[bot]' },
+    body: `${pilot.MARKER}\n\`\`\`json\n${JSON.stringify(state)}\n\`\`\`` };
+  const outputs = {}; const failures = [];
+  const listComments = () => {}; const listFiles = () => {}; const listReviews = () => {};
+  const run = { id: 50, run_number: 50, run_attempt: 1, name: 'Agent checks', event: 'pull_request',
+    status: 'completed', conclusion: 'success', head_branch: pilot.BRANCH,
+    head_repository: repo, head_sha: currentPR.head.sha };
+  const summary = { id: 60, user: { login: pilot.CODEX, type: 'Bot' },
+    body: `<!-- codex-review-state:v1 ${JSON.stringify({ code_review: { commit_sha: currentPR.head.sha,
+      status: 'completed', has_any_findings: false, has_unresolved_findings: false } })} -->` };
+  const github = { rest: {
+    issues: { listComments, get: async () => ({ data: { state: 'open', user: { login: 'kelly0921' }, body: '<!-- applyfirst-agent-pilot:v1 -->' } }),
+      updateComment: async ({ body }) => { saved.body = body; } },
+    pulls: { listFiles, listReviews, list: async () => ({ data: [currentPR] }), get: async () => ({ data: currentPR }) },
+    actions: { listWorkflowRuns: async () => ({ data: { workflow_runs: [run] } }) },
+  }, paginate: async (method, params) => method === listComments ? params.issue_number === 7 ? [saved] : [summary]
+    : method === listFiles ? [{ filename: 'scripts/preview-research-intake.mjs' }] : [] };
+  const context = { eventName: 'issue_comment', runId: 123, payload: { action: 'created', repository: repo,
+    issue: { number: 555 }, sender: { login: 'kelly0921', type: 'User' }, comment: { id: 999, body: 'Unrelated discussion' } } };
+  const core = { setOutput: (k, v) => { outputs[k] = v; }, setFailed: m => failures.push(m) };
+  return { github, context, core, saved, outputs, failures, summary };
+}
+
+test('a surviving unrelated event reconciles the started pilot instead of dropping its receipts', async () => {
+  const h = harness(buildState());
+  await pilot.prepare(h);
+  assert.equal(pilot.parseState(h.saved.body).phase, 'ready_for_human_review');
+  assert.equal(h.outputs.run_claude, 'false');
+});
+
+test('unrelated events cannot start an unclaimed pilot', async () => {
+  const h = harness(pilot.initialState());
+  await pilot.prepare(h);
+  assert.equal(pilot.parseState(h.saved.body).started, false);
+  assert.equal(h.outputs.run_claude, 'false');
+});
+
+test('same-head repairs block explicitly without losing earlier receipts', async () => {
+  let state = pilot.transition(buildState(), sig('ci_pass', 'ci:50:1')).state;
+  state = pilot.transition(state, sig('review_findings', 'review:51')).state;
+  const h = harness(state);
+  await pilot.finish(h, 'success');
+  const after = pilot.parseState(h.saved.body);
+  assert.equal(after.phase, 'blocked_no_new_revision');
+  assert.equal(after.ci, 'passed');
+  assert.deepEqual(after.events, state.events);
+  assert.equal(h.failures.length, 1);
+});
+
+test('current native summary supersedes old findings and timestamps separate repeat reviews', async () => {
+  const h = harness(buildState());
+  h.github.paginate = ((original) => async (method, params) => {
+    if (method === h.github.rest.pulls.listReviews) throw new Error('Superseded review must not be used');
+    return original(method, params);
+  })(h.github.paginate);
+  const signals = await pilot.latestSignals(h.github, pr);
+  assert.deepEqual(signals.map(s => s.kind), ['ci_pass', 'review_clear']);
+  const first = pilot.summarySignal({ ...h.summary, updated_at: '2026-12-29T18:00:00Z' }, pr);
+  const next = pilot.summarySignal({ ...h.summary, updated_at: '2026-12-29T18:05:00Z' }, pr);
+  assert.notEqual(first.key, next.key);
 });

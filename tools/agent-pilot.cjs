@@ -35,10 +35,24 @@ function trustedPR(pr, filenames) {
     pr.body?.includes(PR_MARKER) && filenames.length > 0 &&
     filenames.every(p => FILES.has(p));
 }
+function summarySignal(comment, pr) {
+  if (comment?.user?.login !== CODEX || comment.user.type !== 'Bot') return null;
+  const match = comment.body?.match(/<!-- codex-review-state:v1 (\{[^\n]*\}) -->/);
+  if (!match) return null;
+  let result;
+  try { result = JSON.parse(match[1]).code_review; } catch { return null; }
+  if (result?.commit_sha !== pr.head.sha) return null;
+  const completed = result.status === 'completed';
+  const clean = completed && result.has_any_findings === false && result.has_unresolved_findings === false;
+  const findings = completed && result.has_unresolved_findings === true;
+  return { kind: findings ? 'review_findings' : clean ? 'review_clear' : 'review_pending',
+    key: `summary:${comment.id}:${comment.updated_at || ''}:${result.commit_sha}:${result.status}:${result.has_any_findings}:${result.has_unresolved_findings}`,
+    head: pr.head.sha, url: comment.html_url };
+}
 function signalFor(event, payload, pr, reviewComments = []) {
   if (payload.repository?.full_name !== REPOSITORY) return null;
   if (event === 'issue_comment' && !payload.issue?.pull_request) {
-    if (payload.issue?.number !== ISSUE || payload.sender?.login !== 'kelly0921' ||
+    if (payload.action !== 'created' || payload.issue?.number !== ISSUE || payload.sender?.login !== 'kelly0921' ||
         payload.sender?.type !== 'User' ||
         payload.comment?.body?.trim() !== '@claude /applyfirst-pilot') return null;
     return { kind: 'build', key: `comment:${payload.comment.id}` };
@@ -59,9 +73,10 @@ function signalFor(event, payload, pr, reviewComments = []) {
   const receipt = reviewEvent ? payload.review : payload.comment;
   if (receipt?.user?.login !== CODEX || receipt.user.type !== 'Bot' ||
       payload.sender?.login !== CODEX) return null;
-  // Reviews identify their exact revision. Summary comments do not, so they
-  // cannot clear a head or launch a repair without a review for that revision.
-  if (!reviewEvent || receipt.commit_id !== pr.head.sha) return null;
+  // Plain prose cannot clear a head. The native versioned summary receipt can
+  // identify one explicitly; this format was observed on setup PR #8.
+  if (!reviewEvent) return summarySignal(receipt, pr);
+  if (receipt.commit_id !== pr.head.sha) return null;
   const text = [receipt.body || '', ...reviewComments.map(x => x.body || '')].join('\n');
   if (receipt.state === 'dismissed') return { kind: 'review_received', key: `review:${receipt.id}:dismissed`, head: pr.head.sha };
   const findings = receipt.state === 'changes_requested' || /\bP[01]\b/.test(text);
@@ -90,6 +105,7 @@ function transition(previous, signal) {
     if (signal.kind === 'review_clear') state.review = 'no_high_priority_findings';
     if (signal.kind === 'review_findings') state.review = 'findings';
     if (signal.kind === 'review_received') state.review = 'needs_classification';
+    if (signal.kind === 'review_pending') state.review = 'pending';
     if (['ci_fail', 'review_findings'].includes(signal.kind)) {
       if (state.repairHead === state.head) {
         state.phase = 'awaiting_new_revision';
@@ -145,7 +161,7 @@ async function checkedPR(github, number) {
 }
 async function latestSignals(github, pr) {
   // GitHub concurrency can replace a pending event. Reconcile current provider
-  // receipts on every accepted PR event instead of relying on event delivery order.
+  // receipts on every wake-up instead of relying on event delivery order.
   const signals = [];
   const { data } = await github.rest.actions.listWorkflowRuns({ ...args,
     workflow_id: 'agent-checks.yml', head_sha: pr.head.sha, event: 'pull_request', per_page: 100 });
@@ -157,6 +173,12 @@ async function latestSignals(github, pr) {
       signals.push({ kind: 'ci_pending', key: `ci:${latest.id}:${latest.run_attempt}:${latest.status}:${latest.conclusion || ''}`, head: pr.head.sha });
     }
   }
+  const comments = await github.paginate(github.rest.issues.listComments, { ...args, issue_number: pr.number, per_page: 100 });
+  const summaries = comments.map(comment => ({ comment, signal: summarySignal(comment, pr) }))
+    .filter(x => x.signal).sort((a, b) => b.comment.id - a.comment.id);
+  // A current native summary supersedes older inline reviews, including while
+  // a new review is running. Never start repair from superseded findings.
+  if (summaries[0]) return [...signals, summaries[0].signal];
   const reviews = await github.paginate(github.rest.pulls.listReviews, { ...args, pull_number: pr.number, per_page: 100 });
   const latestReview = reviews.filter(r => r.user.login === CODEX && r.commit_id === pr.head.sha)
     .sort((a, b) => b.id - a.id)[0];
@@ -175,20 +197,15 @@ async function prepare({ github, context, core }) {
   if (payload.repository?.full_name !== REPOSITORY) return;
   const { data: issue } = await github.rest.issues.get({ ...args, issue_number: ISSUE });
   if (issue.state !== 'open' || issue.user.login !== 'kelly0921' || !issue.body?.includes('<!-- applyfirst-agent-pilot:v1 -->')) return;
-  let number = payload.pull_request?.number || (payload.issue?.pull_request ? payload.issue.number : null);
-  if (context.eventName === 'workflow_run') number = (await pilotPR(github))?.number;
-  const pr = number ? await checkedPR(github, number) : null;
-  let comments = [];
-  if (pr && context.eventName === 'pull_request_review') {
-    comments = await github.paginate(github.rest.pulls.listCommentsForReview,
-      { ...args, pull_number: pr.number, review_id: payload.review.id, per_page: 100 });
-  }
-  const signal = signalFor(context.eventName, payload, pr, comments);
-  if (!signal) return;
   const saved = await readState(github);
-  if (signal.kind === 'build' && await pilotPR(github)) return;
-  // Use reconciled latest CI/review receipts, not an older event's conclusion.
-  const signals = pr ? await latestSignals(github, pr) : [signal];
+  const existing = await pilotPR(github);
+  const pr = existing ? await checkedPR(github, existing.number) : null;
+  const starter = signalFor(context.eventName, payload, null);
+  // Any queued event can wake an already-started pilot, but only authenticated
+  // provider receipts for its checked PR affect state. Unrelated event contents
+  // never become instructions. This survives replacement of pending runs.
+  const signals = saved.state.started && pr ? await latestSignals(github, pr)
+    : !saved.state.started && !existing && starter?.kind === 'build' ? [starter] : [];
   let result = { state: saved.state, action: 'none', changed: false };
   for (const current of signals) {
     const next = transition(result.state, current);
@@ -201,6 +218,8 @@ async function prepare({ github, context, core }) {
   if (result.action !== 'none') {
     core.setOutput('run_claude', 'true');
     core.setOutput('prompt', promptFor(result.action, pr));
+    core.setOutput('operation', result.action);
+    core.setOutput('expected_head', pr?.head.sha || '');
   }
 }
 async function finish({ github, context, core }, outcome) {
@@ -208,12 +227,18 @@ async function finish({ github, context, core }, outcome) {
   if (!saved.comment) throw new Error('Missing pilot checkpoint after execution.');
   const pr = await pilotPR(github);
   const checked = pr ? await checkedPR(github, pr.number) : null;
-  saved.state.phase = outcome === 'success' && checked ? 'awaiting_checks_and_review' : 'blocked_builder_or_scope';
+  const unchangedRepair = checked && saved.state.repairHead === checked.head.sha;
+  saved.state.phase = outcome !== 'success' || !checked ? 'blocked_builder_or_scope'
+    : unchangedRepair ? 'blocked_no_new_revision' : 'awaiting_checks_and_review';
   if (checked) {
-    saved.state.pr = checked.html_url; saved.state.head = checked.head.sha;
-    saved.state.ci = 'pending'; saved.state.review = 'pending';
+    saved.state.pr = checked.html_url;
+    if (saved.state.head !== checked.head.sha) {
+      saved.state.head = checked.head.sha;
+      saved.state.ci = 'pending'; saved.state.review = 'pending';
+      saved.state.repairHead = null;
+    }
   }
   await saveState(github, saved.comment, saved.state, context);
-  if (!checked || outcome !== 'success') core.setFailed('Builder did not leave a successful, in-scope pilot PR. See the checkpoint.');
+  if (!checked || outcome !== 'success' || unchangedRepair) core.setFailed('Builder did not leave a successful new in-scope revision. See the checkpoint.');
 }
-module.exports = { ISSUE, BRANCH, MARKER, PR_MARKER, CODEX, initialState, parseState, trustedPR, signalFor, transition, latestSignals, prepare, finish };
+module.exports = { ISSUE, BRANCH, MARKER, PR_MARKER, CODEX, initialState, parseState, trustedPR, summarySignal, signalFor, transition, latestSignals, prepare, finish };

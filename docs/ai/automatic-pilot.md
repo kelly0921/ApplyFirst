@@ -11,16 +11,25 @@ key, paid API fallback, production credential or deployment step is configured.
 3. The trusted controller claims the issue once and Claude builds on
    `claude/af-issue-7`, leaving a non-draft PR against main.
 4. Agent checks runs on the PR. Native Codex automatic review reviews its changes.
-5. Current-head CI failures or P0/P1 Codex findings can start one repair per
+5. Current-head CI failures or actionable Codex findings can start one repair per
    revision, at most two repairs total. Replayed receipts do not start another run.
 6. Passing CI and an explicit current-head Codex review with no high-priority
    findings mark the checkpoint ready for human review. Nothing merges or deploys.
 
-One bot-owned issue comment is the durable checkpoint. Accepted PR events reconcile
-the latest CI and review receipts, because GitHub can coalesce pending runs.
+One bot-owned issue comment is the durable checkpoint. Every queued wake-up after
+the owner starts the pilot reconciles authenticated receipts for its validated PR,
+because GitHub can replace pending runs with unrelated events. Unrelated event
+contents never become builder instructions.
+Only the owner and the explicitly allowed Claude/Codex bot actors enter the shared
+job queue; other actors cannot claim a repair and then fail the action's actor gate.
 GitHub run URLs and the
 PR/head identify observable evidence. A missing review, comment-only summary,
-unknown result or stale head does not count as approval. Codex native review is
+unknown result or stale head does not count as approval. A native bot-owned
+`codex-review-state:v1` summary can qualify a head only when its explicit commit
+matches and its completed result has no findings/unresolved findings. Created and
+edited receipts are read; owner edits cannot start the initial builder. This
+versioned format was observed in PR #8 and must be revalidated if the provider
+changes it. Unknown formats stay pending. Codex native review is
 focused on P0/P1 findings; it is not a full correctness proof.
 
 ## One-time connections
@@ -38,7 +47,10 @@ focused on P0/P1 findings; it is not a full correctness proof.
 - After the setup PR is reviewed and merged, set the repository variable above.
   The new workflow is inert while it is absent or false.
 
-The controller runs from main on issue/review/CI events. It rejects forks,
+The controller runs from main and is preserved outside the checkout before the
+builder switches to its bounded branch. Repairs verify the checked PR SHA before
+invoking Claude; the action's prompt mode does not create that branch for us.
+The controller rejects forks,
 unrelated branches, unmarked/draft PRs and files outside the four-file pilot scope.
 The official Claude action is SHA-pinned, checks its own actor permissions and
 restores protected configuration. Only the named Claude and Codex bots are allowed;
@@ -51,7 +63,8 @@ agent mistake. No model transcript/artifact or full tool output is published.
 ## Failure and recovery
 
 The workflow fails visibly and records a blocker when the builder fails or leaves
-no in-scope PR. A workflow-wide timeout may leave `building`/`repairing` in the
+no in-scope PR. A repair that leaves the same SHA is explicitly blocked and keeps
+its earlier CI/review evidence. A workflow-wide timeout may leave `building`/`repairing` in the
 checkpoint; verify the Actions run has stopped before operator recovery. Do not
 reset counters or replay the starter comment to hide a failure. Review the branch,
 latest head, CI/review evidence and saved comment; repair the controller/checkpoint
@@ -59,8 +72,8 @@ through a separately reviewed change if recovery is needed.
 
 If a new commit does not trigger native review, use one owner-issued `@codex review`
 comment on that PR and record that manual intervention. Do not claim the automatic
-cycle passed. A comment-only clean result has no authenticated commit identifier,
-so this pilot leaves it pending instead of applying it to an assumed head.
+cycle passed. Plain comment-only prose has no authenticated commit identifier,
+so only the explicit versioned receipt above or an exact-head review can clear it.
 
 To stop new starts, set the enable variable to false. Cancel any already-running
 pilot job separately. Preserve the issue/PR/checkpoint and the prior workflows.

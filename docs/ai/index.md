@@ -9,6 +9,7 @@ The repository's AGENTS.md contains shared instructions; CLAUDE.md imports them.
 | Review another agent's change | [review.md](review.md) |
 | Make content or a video | [content.md](content.md) |
 | Pause, resume or hand off | [STATE.template.md](STATE.template.md) |
+| Run the bounded automatic collaboration pilot | [automatic-pilot.md](automatic-pilot.md) |
 
 Use the current issue or existing task record as the authoritative status. Do not create a second backlog in this folder. Keep file paths, source links, decisions and verification results; avoid copying entire chats or tool logs into project instructions.
 
