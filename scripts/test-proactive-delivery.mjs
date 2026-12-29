@@ -1301,6 +1301,8 @@ assert.equal(
 );
 
 const introductionGraceEnv = createFocusDeliveryEnv({
+  // Use the deadline's cycle even when the five-day window crosses New Year.
+  openDate: '',
   subscribedAt: new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString(),
   statusChangedAt: new Date(now - 24 * 60 * 60 * 1000).toISOString(),
   deadline: new Date(now + 5 * 24 * 60 * 60 * 1000).toLocaleDateString('en-US', {
@@ -1334,7 +1336,7 @@ introductionGraceEnv.__testState.itemsByDedupe.set('intro-item-dedupe', {
   id: 'intro-item',
   batchId: introBatch.id,
   programId: 'focus-program',
-  cycleKey: String(new Date().getUTCFullYear()),
+  cycleKey: inferProgramCycleKey(introductionGraceEnv.__testProgram),
   deliveryClass: 'discover',
   dedupeKey: 'intro-item-dedupe',
   statusSnapshot: 'open',
@@ -1401,7 +1403,7 @@ for (let index = 0; index < 3; index += 1) {
     id: `cycle-cap-item-id-${index}`,
     batchId: batch.id,
     programId: 'focus-program',
-    cycleKey: String(new Date().getUTCFullYear()),
+    cycleKey: inferProgramCycleKey(cycleCapEnv.__testProgram),
     deliveryClass: 'discover',
     dedupeKey: `cycle-cap-item-${index}`,
     statusSnapshot: index === 0 ? 'watching' : 'opening_soon',

@@ -59,6 +59,13 @@ assert.equal(db.prepare("select enabled from official_sources where program_id='
 assert.equal(db.prepare("select count(*) n from program_delivery_catalog where program_id='expedition-ey' and delivery_enabled=1").get().n, 0);
 assert.equal(reviewed.length, 25);
 for (const p of reviewed) {
+  if (p.closedEdition) {
+    const row = db.prepare('select * from program_delivery_catalog where program_id=?').get(p.id);
+    assert.equal(row.current_status, 'closed');
+    assert.equal(row.delivery_enabled, 0);
+    assert.equal(row.monitoring_ready, 0);
+    continue;
+  }
   assert.ok(db.prepare(`select 1 from program_delivery_catalog where program_id=?
     and delivery_enabled=1 and verified=1 and monitoring_ready=1`).get(p.id), p.id);
   const program = { ...p, programId: p.id, verified: true, status: 'open' };

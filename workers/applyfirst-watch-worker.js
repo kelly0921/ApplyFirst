@@ -6929,6 +6929,7 @@ async function alertExistingOpenProgramsForWatchRequest(env, watchRequestId, wat
 }
 
 function getDetectedProgramStatus(analysis) {
+  if (analysis.suggestedStatus === 'closed') return 'closed';
   if (analysis.reviewDecision === 'Alert Candidate' && analysis.suggestedStatus === 'open') {
     return isAutoSendableOpening(analysis) ? 'open' : 'open_review';
   }
@@ -10735,6 +10736,10 @@ function classifySourceText(sourceText, source, referenceDate = new Date(), veri
   const id = source.program_id;
   const page = sourceText.trim().replace(/\s+/g, ' ');
   const hold = reason => buildAnalysis(reason, 'watching', 'medium', 'Monitor Only', '', source, page, '');
+  // A login page, stale CTA or old form cannot reopen a reviewed, expired edition.
+  if (source.curated_status === 'closed') {
+    return buildAnalysis('Intake ended', 'closed', 'high', 'Monitor Only', '', source, page, '');
+  }
   if (postingReader(source)?.kind === 'palantir') {
     return page.startsWith('Review Palantir posting links:')
       ? buildAnalysis('Verify replacement posting', 'verifyManually', 'needsReview', 'Manual Review', '', source, page, '')
@@ -10863,7 +10868,7 @@ function classifySourcePageText(sourceText, source, referenceDate = new Date()) 
   }
   if (source.program_id === '3percentclub-ai-architect-winter-2027' &&
       /Winter 2027/i.test(normalized) && /priority deadline/i.test(normalized)) {
-    // Demo weekend and priority review do not close the rolling intake.
+    // Legacy priority wording is not the current application cutoff.
     const eventDate = /^(March 5|Jan(?:uary)? 10)$/i;
     if (eventDate.test(deadline)) deadline = '';
     if (eventDate.test(openWindow)) openWindow = '';

@@ -6894,7 +6894,7 @@ function OpportunityRecord({ opportunity, selected, saved, progress, onSelect, o
       <button className="record-main" type="button" onClick={onSelect}>
         <div className="record-title">
           <div className="record-status-row">
-            <span className={`status-pill status-${opportunity.status}`}>{statusLabels[opportunity.status]}</span>
+            <span className={`status-pill status-${opportunity.status}`}>{opportunity.status === 'open' && opportunity.intake === 'rolling' ? 'Open · Rolling' : statusLabels[opportunity.status]}</span>
             {progress?.label ? (
               <span className={`record-progress record-progress-${progress.scope}`}>{progress.label}</span>
             ) : null}
@@ -7019,7 +7019,7 @@ function OpportunityDetail({
     <section className="detail-panel">
       <div className="detail-header">
         <div className="detail-status-strip">
-          <span className={`status-pill status-${opportunity.status}`}>{statusLabels[opportunity.status]}</span>
+          <span className={`status-pill status-${opportunity.status}`}>{opportunity.status === 'open' && opportunity.intake === 'rolling' ? 'Open · Rolling' : statusLabels[opportunity.status]}</span>
         </div>
         <h2 className="detail-title-line">
           <span>{displayTitle}</span>
@@ -7043,6 +7043,11 @@ function OpportunityDetail({
         >
           {sourceActionLabel}
         </a>
+        {opportunity.status === 'open' && opportunity.applicationRoutes?.map(route => (
+          <a key={route.url} href={route.url} target="_blank" rel="noreferrer" onClick={onOfficialSourceClick}>
+            {route.label}
+          </a>
+        ))}
         <button
           className={`detail-bookmark${saved ? ' saved' : ''}`}
           type="button"

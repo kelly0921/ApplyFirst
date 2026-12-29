@@ -63,8 +63,9 @@ const [architect, spar, goodWork, challenge, foundation] = reviewedIds.map((id) 
   assert.equal(record.deliveryEnabled, id !== 'clickhouse-goodwork-hackathon-2027');
   return record;
 });
-assert.equal(architect.deadline, '');
-assert.match(architect.openDate, /priority.*January 10.*rolling.*space/i);
+assert.equal(architect.deadline, 'January 10, 2027 at 11:59 PM ET');
+assert.doesNotMatch(JSON.stringify(architect), /rolling|space remains|January 25/i);
+assert.match(architect.aboutHighlights[0], /January 27.*January 28.*February 2/);
 assert.ok(isCoreOpportunity(spar));
 assert.match(spar.deadline, /AoE/);
 assert.equal(goodWork.timing, 'Rolling');

@@ -39,7 +39,7 @@ const programs = opportunities.map((opportunity) => {
     monitoringMissing: readiness.missing,
     openWindow: opportunity.openDate,
     deadline: usableDeadline(opportunity.deadline, opportunity.id),
-    officialUrl: opportunity.url,
+    officialUrl: opportunity.applicationUrl || opportunity.url,
     previousUrl: opportunity.previousUrl || '',
     funding: opportunity.funding,
     location: opportunity.location,
@@ -58,14 +58,15 @@ const officialSources = opportunities.map((opportunity) => {
   return {
     id: `${opportunity.id}-official`,
     programId: opportunity.id,
-    url: seededSource?.watchUrl || opportunity.url,
+    url: opportunity.monitorUrl || seededSource?.watchUrl || opportunity.url,
     previousUrl: opportunity.previousUrl || null,
     sourceType: 'official_program_page',
     checkCadence: plan.checkCadence,
     nextCheck: plan.nextCheck,
     alertTrigger: plan.alertTrigger,
     changeSignals: plan.changeSignals,
-    enabled: Boolean(seededSource || opportunity.confidence === 'high' || opportunity.status === 'verifyManually'),
+    enabled: opportunity.monitoringEnabled !== false &&
+      Boolean(seededSource || opportunity.confidence === 'high' || opportunity.status === 'verifyManually'),
     seededSample: Boolean(seededSource),
   };
 });

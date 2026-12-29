@@ -1480,6 +1480,12 @@ for (const id of [headstartId, ...akunaForms.keys()]) {
     t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-20T12:00:00Z') });
     const l = lab(t);
     const form = akunaForms.get(id);
+    // Recreate the historical December 20 intake. The present catalog is closed.
+    if (id === headstartId) {
+      l.run("update program_delivery_catalog set current_status='open', monitoring_ready=1, verified_at='2026-12-19T00:00:00Z' where program_id=?", id);
+      l.run("update source_schedule_profiles set curated_status='open', curated_status_reviewed_at='2026-12-19T00:00:00Z' where program_id=?", id);
+      l.run("update official_sources set seeded_sample=1 where program_id=?", id);
+    }
     const a = l.person('chosen');
     const b = l.person('focus');
     const c = l.person('conflict');

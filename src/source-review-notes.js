@@ -22,7 +22,8 @@ const observations = new Map([
   }],
   ['citadel-womens-datathon-2027', {
     url: 'https://www.citadel.com/careers/programs-and-events/datathons/apply-womens-datathon/',
-    note: 'The Miami event lists January 11, 2027 as its deadline. Keep this application separate from the general Datathon.',
+    date: '2026-12-28',
+    note: 'Miami deadline January 11. Recheck fields and terms by January 4. Keep delivery held until confirmed.',
   }],
   ['goldman-sachs-emerging-leaders-series', {
     url: 'https://www.goldmansachs.com/careers/students/programs-and-internships/americas/emerging-leaders-series',
@@ -34,7 +35,8 @@ const observations = new Map([
   }],
   ['hrt-explore-hrt-us', {
     url: 'https://www.hudsonrivertrading.com/hrt-job/explore-hrt/',
-    note: 'The student page lists Spring 2027 for 2029 graduates. The linked posting did not establish a live application. Verify each location separately.',
+    date: '2026-12-28',
+    note: 'The December 26 intake review confirmed all four locations including Mumbai. Job 636 blocked a fresh check. Recheck before release.',
   }],
   ['hrt-inside-hrt', {
     url: 'https://www.hudsonrivertrading.com/student-opportunities/',
@@ -73,5 +75,5 @@ const observations = new Map([
 export function manualSourceReview(item) {
   const review = observations.get(item.programId);
   return item.lastErrorMessage && review && review.url === item.url
-    ? { date: '2026-12-25', note: review.note } : null;
+    ? { date: review.date || '2026-12-25', note: review.note } : null;
 }

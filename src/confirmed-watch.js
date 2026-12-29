@@ -32,7 +32,7 @@ const stops = new Map([
   ['seo-tech-developer-first-year-academy', '2027-02-07'],
   ['mlt-ascend-career-accelerator-2027', '2027-01-05T05:00Z'],
   ['openai-openworks', null],
-  ['3percentclub-ai-architect-winter-2027', '2027-01-25'],
+  ['3percentclub-ai-architect-winter-2027', '2027-01-11T05:00Z'],
   ['spar-ai-safety-spring-2027', '2027-01-14T12:00Z'],
   ['madrona-maternal-family-ai-challenge-2027', '2027-01-08'],
   ['openai-foundation-fellowship-2027', '2027-01-07T08:00Z'],

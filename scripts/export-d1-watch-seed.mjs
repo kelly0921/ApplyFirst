@@ -43,7 +43,8 @@ const sourceRows = [...opportunities, ...monitoringOnlySources]
       seededSample: readiness.alertable && opportunity.deliveryEnabled !== false,
       scheduleProfile: createScheduleProfile(opportunity),
       deliveryCatalog:
-        opportunity.deliveryEnabled === false ? null : createDeliveryCatalogRow(opportunity, readiness),
+        opportunity.deliveryEnabled === false && !(opportunity.closedEdition && opportunity.requiresConfirmation)
+          ? null : createDeliveryCatalogRow(opportunity, readiness),
     };
   });
 
@@ -64,6 +65,15 @@ function createD1SeedSql(rows) {
 
 ${createOfficialSourceStatements(rows)}
 
+-- Advance only the previous audit's late checks. A repeat sync preserves runtime scheduling.
+update source_schedule_profiles set next_check_at = null
+where program_id in ('jane-street-bridge-watch','jane-street-insight-watch',
+  'jane-street-see-watch','hrt-explore-hrt-us','3percentclub-ai-architect-winter-2027',
+  'citadel-womens-datathon-2027','mlh-software-engineering-fellowship','grok-campus-lead-spring-2027')
+  and julianday(next_check_at) > julianday('2026-12-30T00:00:00Z')
+  and (curated_status_reviewed_at is null or curated_status_reviewed_at < '2026-12-29')
+  and julianday('now') < julianday('2026-12-30T00:00:00Z');
+
 ${createScheduleProfileStatements(rows)}
 
 -- Bring the former monthly Explore check forward once, preserving earlier due dates.
@@ -76,6 +86,23 @@ ${createDeliveryCatalogStatements(rows)}
 ${createRemovedSourceCleanupStatement(rows)}
 
 ${createRemovedDeliveryCatalogCleanupStatement(rows)}
+
+-- A disabled historical row must not continue to advertise the previous intake.
+update program_delivery_catalog as c
+set current_status = 'needs_review', verified = 0, monitoring_ready = 0
+where delivery_enabled = 0 and current_status in ('open','deadline','opening_soon')
+  and exists (select 1 from source_schedule_profiles p where p.program_id = c.program_id
+    and p.curated_status = 'needs_review');
+
+-- Correct stale positive signals without creating checks or alert candidates.
+update program_alert_states as s
+set status = 'closed', confidence = 'high', review_decision = 'Monitor Only',
+    result = 'Intake ended', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+where status != 'closed' and exists (
+  select 1 from source_schedule_profiles p where p.program_id = s.program_id
+    and p.curated_status = 'closed'
+    and (s.last_checked_at is null or s.last_checked_at <= p.curated_status_reviewed_at)
+);
 
 update alert_candidates
 set status = 'pending_review',
@@ -351,7 +378,7 @@ function createDeliveryCatalogValueSql(row) {
     sqlBoolean(row.verified),
     sqlBoolean(row.monitoringReady),
     sqlBoolean(row.timingOnly),
-    1,
+    sqlBoolean(row.currentStatus !== 'closed'),
     sqlValue(row.verifiedAt),
     "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
   ].join(', ')})`;
@@ -457,6 +484,7 @@ function createScheduleProfile(opportunity) {
 
 function mapCuratedStatus(status) {
   return {
+    closed: 'closed',
     open: 'open',
     deadlineSoon: 'deadline',
     expectedSoon: 'opening_soon',
@@ -471,11 +499,11 @@ function applyVerifiedScheduleOverride(opportunity, inferredProfile) {
     const label = opportunity.name.replace(/ — /g, ' ');
     return {
       ...inferredProfile,
-      cycleFrequency: 'unknown',
+      cycleFrequency: opportunity.intake === 'rolling' ? 'rolling' : 'unknown',
       expectedOpenMonths: [],
       lastKnownOpenAt: null,
       activeCheckIntervalHours: 24,
-      dormantCheckIntervalDays: 7,
+      dormantCheckIntervalDays: opportunity.closesAt || opportunity.recheckBy ? 1 : 7,
       sourceVolatility: 'moving_cycle_page',
       discoveryQueries: [
         createDiscoveryQuery('official_program_page', `site:${domain} ${label} application`, 'Check the reviewed edition and application status.'),

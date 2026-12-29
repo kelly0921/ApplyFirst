@@ -20,10 +20,20 @@ function buildUncertainUpdate(liveStatus = {}) {
   };
 }
 
-export function getPublicOpportunityStatusUpdate(opportunity, liveStatus, feedState = 'loading') {
+export function getPublicOpportunityStatusUpdate(opportunity, liveStatus, feedState = 'loading', now = Date.now()) {
+  // An old application CTA cannot override a reviewed closure or a held form.
+  if (opportunity?.closedEdition || now >= Date.parse(opportunity?.closesAt)) {
+    return { status: 'closed', actionLabel: 'View official source' };
+  }
+  if (opportunity?.reviewHold) return null;
+  if (now >= Date.parse(opportunity?.recheckBy)) return buildUncertainUpdate();
   const hasUrgentStaticStatus = urgentOpportunityStatuses.has(opportunity?.status);
 
   if (!liveStatus) {
+    // A dated manual review can bridge a pending first check on a healthy feed.
+    // It never authorizes email or supersedes an explicit monitoring failure.
+    if (feedState === 'loaded' && opportunity?.manualOpenUntil &&
+        now >= Date.parse(opportunity.statusReviewedAt) && now < Date.parse(opportunity.manualOpenUntil)) return null;
     return hasUrgentStaticStatus && resolvedFeedStates.has(feedState)
       ? buildUncertainUpdate()
       : null;
