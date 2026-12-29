@@ -7,6 +7,7 @@ const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const checks = [
   [process.execPath, ['--test', 'scripts/test-agent-pilot.mjs']],
   [process.execPath, ['--test', 'scripts/test-agent-automation.mjs']],
+  [process.execPath, ['--test', 'scripts/test-agent-health.mjs']],
   [npm, ['run', 'build']],
   [npm, ['run', 'watch:program-candidates:test']],
   [process.execPath, ['scripts/test-research-review.mjs']],
