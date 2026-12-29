@@ -1,0 +1,32 @@
+name: Bounded agent task
+description: Define an outcome an agent can implement and verify.
+title: ""
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Describe the user-visible result and relevant evidence or source links.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and existing constraints
+      description: Include relevant files, environment, allowed writes and any established release constraints. Do not include secret values.
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Acceptance and verification
+      description: State observable success and relevant failure cases. Link known commands or tests.
+    validations:
+      required: true
+  - type: textarea
+    id: destination
+    attributes:
+      label: Output and ownership
+      description: Name the intended PR/artifact destination and the single owner of writes. Add runtime limits for unattended work where applicable.
+    validations:
+      required: true

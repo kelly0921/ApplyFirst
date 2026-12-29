@@ -84,6 +84,10 @@ Phase 1 treats curated student repos as discovery inputs, not final truth. The a
 - Role-specific sources: PM and quant repos are useful, but they should be filterable tracks instead of the default experience for every user.
 - Duplicate signal: if the same program appears across multiple trusted lists, prioritize it for official-source verification and richer tracker notes, not automatic recommendation.
 
+## Agent setup
+
+Claude and Codex share [AGENTS.md](AGENTS.md). See [cloud setup and checks](docs/ai/cloud-setup.md) for the reproducible environment, isolated browser/documentation tools and offline research-intake preview.
+
 ## Local Development
 
 ```bash

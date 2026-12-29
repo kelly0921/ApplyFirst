@@ -1,0 +1,11 @@
+{
+  "name": "applyfirst-agent-tools",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24 <25" },
+  "dependencies": {
+    "@playwright/cli": "0.1.27",
+    "ctx7": "0.13.9",
+    "playwright": "1.66.1"
+  }
+}

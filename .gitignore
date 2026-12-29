@@ -15,3 +15,10 @@ docs/private/*
 !docs/private/
 !docs/private/INVITE_CODES.template.csv
 *.private.csv
+
+# Local agent state and browser profiles
+CLAUDE.local.md
+.playwright-cli/
+.agent-artifacts/
+test-results/
+playwright-report/

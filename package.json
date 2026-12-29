@@ -48,7 +48,13 @@
     "capture:d1:migrate": "npx wrangler d1 migrations apply applyfirst_beta --config wrangler.capture.toml --remote",
     "capture:turnstile:test": "node scripts/test-capture-turnstile.mjs",
     "capture:smoke": "node scripts/smoke-capture-endpoints.mjs",
-    "preview": "vite preview --host 127.0.0.1"
+    "preview": "vite preview --host 127.0.0.1",
+    "agent:check": "node scripts/agent-check.mjs",
+    "research:intake:preview": "node scripts/preview-research-intake.mjs",
+    "research:intake:test": "node --test scripts/test-research-intake-preview.mjs",
+    "agent:tools:install": "npm ci --prefix tools/agents --ignore-scripts --no-audit --no-fund",
+    "agent:browser:install": "npm exec --prefix tools/agents -- playwright install chromium",
+    "agent:browser:test": "node tools/agents/smoke.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^6.0.3",
