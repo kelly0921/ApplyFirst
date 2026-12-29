@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('./preview-research-intake.mjs', import.meta.url));
@@ -27,4 +30,46 @@ test('default output and --help still work', () => {
   const full = JSON.parse(run(fixturePath));
   assert.ok(full.firstPass && full.replay);
   assert.match(run('--help'), /--summary/);
+});
+
+const failing = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+const withTemp = (contents, fn) => {
+  const dir = mkdtempSync(join(tmpdir(), 'intake-cli-'));
+  try {
+    const file = join(dir, 'input.json');
+    if (contents !== undefined) writeFileSync(file, contents);
+    return fn(file);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+};
+const assertConcise = (result, pattern) => {
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /^Preview failed: /);
+  assert.match(result.stderr, pattern);
+  assert.doesNotMatch(result.stderr, /\n\s+at |node:internal/);
+  assert.equal(result.stderr.trim().split('\n').length, 1);
+};
+
+test('missing fixture fails concisely', () => {
+  withTemp(undefined, file => assertConcise(failing(file), /Cannot read input file/));
+});
+
+test('malformed JSON fails concisely in either argument order', () => {
+  withTemp('{ nope', file => {
+    assertConcise(failing(file), /not valid JSON/);
+    assertConcise(failing('--summary', file), /not valid JSON/);
+    assertConcise(failing(file, '--summary'), /not valid JSON/);
+  });
+});
+
+test('invalid intake payloads fail concisely', () => {
+  withTemp('null', file => assertConcise(failing(file), /JSON object/));
+  withTemp('{"sourceId":"x","payload":{"schema":"bad","candidates":[]}}', file =>
+    assertConcise(failing(file), /applyfirst\.research\.v1/));
+  withTemp('{"sourceId":"x","payload":{"schema":"applyfirst.research.v1","candidates":[{}]}}', file =>
+    assertConcise(failing('--summary', file), /Missing or invalid recordKey/));
+});
+
+test('input over 1 MiB fails concisely', () => {
+  withTemp(' '.repeat(1024 * 1024 + 1), file => assertConcise(failing(file), /exceeds 1 MiB/));
 });

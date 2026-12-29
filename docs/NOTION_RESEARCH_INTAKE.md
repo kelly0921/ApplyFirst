@@ -20,4 +20,6 @@ For a compact offline result, run `npm run research:intake:preview -- --summary`
 
 For automation that needs JSON-only stdout, invoke `node scripts/preview-research-intake.mjs --summary` directly, or append your approved JSON fixture path. The fixture path may also appear before `--summary`.
 
+If the fixture is missing or unreadable, is not valid JSON, is not a valid `applyfirst.research.v1` intake input, or exceeds the 1 MiB input limit, the preview exits with status `1`, prints one line starting `Preview failed:` to stderr, and prints no stack trace or success JSON on stdout. Successful runs and `--help` exit with status `0`.
+
 The proposal is not enabled. Setup requires a scoped Notion connection and a decision on the structured handoff format.
