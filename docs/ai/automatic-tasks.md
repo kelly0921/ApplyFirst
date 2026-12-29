@@ -93,9 +93,10 @@ that leaves the same head blocks instead of looping. Retries preserve history an
 consume the same two-repair budget. Malformed or duplicate checkpoints stop the
 queue for operator recovery rather than resetting it.
 
-Failed runs and blocked phases are visible in GitHub. Additional email/chat
-delivery of failure alerts is not configured by this workflow. Review the Actions
-page or task checkpoint when checking status. Do not infer successful publication
+Failed runs and blocked phases are visible in GitHub. The separate
+[automation health monitor](automation-health.md) sends deduplicated owner
+mentions for failures and overdue work; GitHub can deliver those to email.
+It never invokes a model or retries a task. Do not infer successful publication
 or delivery from a completed agent session.
 
 ## Acceptance boundary
