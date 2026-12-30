@@ -82,6 +82,26 @@ test('multiple input paths fail concisely', () => {
   assertConcise(failing('--summary', fixturePath, fixturePath), /at most one input file/);
 });
 
+test('directory input fails concisely before reading', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'intake-cli-dir-'));
+  try {
+    assertConcise(failing(dir), /not a regular file/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('named pipe without a writer fails promptly instead of hanging', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'intake-cli-fifo-'));
+  try {
+    const fifo = join(dir, 'input.fifo');
+    const made = spawnSync('mkfifo', [fifo], { encoding: 'utf8' });
+    if (made.error || made.status !== 0) return; // mkfifo unavailable on this platform
+    const result = spawnSync(process.execPath, [script, fifo], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' });
+    assert.equal(result.error, undefined, 'preview must not hang on a named pipe');
+    assert.equal(result.status, 1);
+    assertConcise(result, /not a regular file/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('input over 1 MiB fails concisely', () => {
   withTemp(' '.repeat(1024 * 1024 + 1), file => assertConcise(failing(file), /exceeds 1 MiB/));
 });
