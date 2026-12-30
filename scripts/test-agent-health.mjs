@@ -29,7 +29,7 @@ test('unclaimed tasks receive a one-hour grace period', () => {
   assert.equal(taskConditions(issue({ updated_at: ago(61) }), [], now).length, 1);
 });
 test('unfinished build and review have different stale thresholds', () => {
-  for (const [phase, limit] of [['building', 30], ['repairing', 30], ['awaiting_checks_and_review', 90]]) {
+  for (const [phase, limit] of [['building', 30], ['repairing', 30], ['awaiting_checks_and_review', 90], ['queued_for_matching_event', 60]]) {
     assert.equal(taskConditions(issue(), [comment(state({ phase, updatedAt: ago(limit - 1) }))], now).length, 0);
     assert.equal(taskConditions(issue(), [comment(state({ phase, updatedAt: ago(limit + 1) }))], now).length, 1);
   }

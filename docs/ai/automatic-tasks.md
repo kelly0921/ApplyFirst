@@ -86,6 +86,8 @@ code inside the credentialed Claude job. The action's
 PRs. The separate read-only **Agent checks** workflow tests the pushed revision;
 the controller waits for those results and native review of the same commit.
 The model reports its new checks as pending rather than claiming a local pass.
+The baseline includes both frontend contract checks, so every named check group
+in the frozen task contract is covered by isolated CI after a repair.
 
 The queue only invokes Claude when the triggering issue/PR matches the selected
 task, or on an event-independent scheduled/manual scan. A stale CI event or a
@@ -93,6 +95,8 @@ review on a different PR can reconcile status but defers the model claim without
 spending its attempt budget. Repairs check out the approved commit SHA, create
 the task branch there, and recheck the live PR's scope and head before invoking
 Claude. A moved head stops the invocation instead of silently trusting new code.
+The health monitor gives matching-event deferrals the normal 60-minute queue
+grace period and alerts only if the queue remains stuck.
 
 This follows the pinned action's [bot-author restrictions and isolated-CI
 guidance](https://github.com/anthropics/claude-code-action/blob/bbf0250c9672175517039bce8e01e0ec1dfc7b23/docs/security.md)

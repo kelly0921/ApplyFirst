@@ -43,7 +43,7 @@ function taskConditions(issue, comments, now) {
   if (stopped || state.phase === 'closed_without_merge') return [condition(`task:${issue.number}:${state.phase}:${stamp}`,
     `Task #${issue.number} needs attention (${state.phase})`, link,
     'Read the checkpoint and linked run. Ask Claude or Codex to diagnose it. Use /agent retry only after inspection and within the existing repair budget.')];
-  const thresholds = { building: 30, repairing: 30, awaiting_checks_and_review: 90, queued: 60, queued_for_capacity: 60, paused_daily_budget: 1800 };
+  const thresholds = { building: 30, repairing: 30, awaiting_checks_and_review: 90, queued: 60, queued_for_capacity: 60, queued_for_matching_event: 60, paused_daily_budget: 1800 };
   if (typeof state.phase === 'string' && Object.hasOwn(thresholds, state.phase)) return age(state.updatedAt, now) > thresholds[state.phase] * MINUTE
     ? [condition(`task:${issue.number}:stale:${state.phase}:${stamp}`, `Task #${issue.number} is overdue (${state.phase})`, link,
       'Inspect the latest Actions run and current PR checks/review. A delayed service is possible; do not launch another builder while one is running.')]
