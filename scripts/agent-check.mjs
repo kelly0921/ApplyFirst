@@ -14,6 +14,8 @@ const checks = [
   [process.execPath, ['scripts/test-review-inbox.mjs']],
   [npm, ['run', 'watch:confirmed:test']],
   [npm, ['run', 'research:intake:test']],
+  [npm, ['run', 'frontend:scope:test']],
+  [npm, ['run', 'frontend:workspace:test']],
 ];
 if (existsSync(new URL('./test-research-intake-cli.mjs', import.meta.url))) {
   checks.push([process.execPath, ['--test', 'scripts/test-research-intake-cli.mjs']]);

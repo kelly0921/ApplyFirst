@@ -61,7 +61,7 @@ jobs:
         if: steps.prepare.outputs.operation == 'repair'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.prepare.outputs.branch }}
+          ref: ${{ steps.prepare.outputs.expected_head }}
           persist-credentials: false
       - name: Prepare and verify task branch
         if: steps.prepare.outputs.run_claude == 'true'
@@ -74,6 +74,7 @@ jobs:
             git switch -c "$TASK_BRANCH"
           elif [ "$TASK_OPERATION" = repair ]; then
             test "$(git rev-parse HEAD)" = "$TASK_EXPECTED_HEAD"
+            git switch -c "$TASK_BRANCH" "$TASK_EXPECTED_HEAD"
           else
             exit 1
           fi

@@ -39,6 +39,36 @@ test('SDK rules are rooted, task-specific and cannot contain injected commands',
   assert.doesNotMatch(args, /Write\(|Bash\(\*\)|deploy|gh pr merge/);
   assert.throws(() => queue.claudeArgs({ ...task, files: ["src/a.js') --dangerously-skip-permissions"] }));
 });
+test('repair uses edit and push permissions without running PR code in the model job', () => {
+  const args = queue.claudeArgs(task, 'repair');
+  assert.match(args, /--permission-mode default/);
+  assert.match(args, /Edit\(\/scripts\/preview-research-intake.mjs\)/);
+  assert.match(args, /git push origin HEAD:refs\/heads\/claude\/af-issue-20/);
+  assert.doesNotMatch(args, /Bash\((?:npm|node|bash|sh|python)|bypassPermissions|Write\(|Bash\(git:\*\)/);
+  assert.match(queue.claudeArgs(task, 'build'), /npm ci --ignore-scripts/);
+  const prompt = queue.promptFor(task, 'repair', makePR());
+  assert.match(prompt, /edit-only repair/);
+  assert.match(prompt, /Report checks as pending for the new commit/);
+  assert.doesNotMatch(prompt, /Run: npm|reproduce and fix/);
+  assert.throws(() => queue.claudeArgs(task, 'unknown'));
+});
+test('event context must name the selected task and current PR revision', () => {
+  const event = (eventName, payload = {}) => ({ eventName, payload });
+  const pr = makePR();
+  assert.equal(queue.eventMatchesTask(event('schedule'), task, pr), true);
+  assert.equal(queue.eventMatchesTask(event('workflow_dispatch'), task, pr), true);
+  assert.equal(queue.eventMatchesTask(event('issues', { issue: { number: 20 } }), task), true);
+  assert.equal(queue.eventMatchesTask(event('issue_comment', { issue: { number: 120, pull_request: {} } }), task, pr), true);
+  assert.equal(queue.eventMatchesTask(event('pull_request_review', { pull_request: { number: 120 } }), task, pr), true);
+  const run = { head_repository: repo, head_branch: pr.head.ref, head_sha: head };
+  assert.equal(queue.eventMatchesTask(event('workflow_run', { workflow_run: run }), task, pr), true);
+  for (const e of [event('issues', { issue: { number: 21 } }), event('issues'),
+    event('pull_request_review', { pull_request: { number: 121 } }),
+    event('issue_comment', { issue: { number: 121, pull_request: {} } }),
+    event('workflow_run', { workflow_run: { ...run, head_sha: 'b'.repeat(40) } }),
+    event('workflow_run', { workflow_run: { ...run, head_repository: { full_name: 'outside/repo' } } })])
+    assert.equal(queue.eventMatchesTask(e, task, pr), false);
+});
 test('PR identity and both sides of a rename must remain in the approved scope', () => {
   const pr = makePR(); const files = [{ filename: task.files[0] }];
   assert.equal(queue.trustedPR(pr, files, task), true);
@@ -105,7 +135,7 @@ function harness(issues = [makeIssue()], states = new Map(), prs = new Map()) {
   }, paginate: async (method, args) => method === listIssues ? issues.filter(i => i.state === args.state)
     : method === listComments ? comments.get(args.issue_number) || []
     : method === listFiles ? [{ filename: 'scripts/preview-research-intake.mjs' }] : [] };
-  const context = { eventName: 'issues', runId: 100, payload: { repository: repo, action: 'opened', sender: { login: 'kelly0921', type: 'User' } } };
+  const context = { eventName: 'issues', runId: 100, payload: { repository: repo, action: 'opened', issue: { number: 20 }, sender: { login: 'kelly0921', type: 'User' } } };
   const core = { setOutput: (k, v) => { outputs[k] = v; }, setFailed: m => failures.push(m) };
   const read = number => queue.parseState(comments.get(number)?.find(c => c.body.startsWith(queue.STATE_MARKER))?.body, number);
   const review = (pr, result = {}) => comments.set(pr.number, [{ id: 900, user: { login: 'chatgpt-codex-connector[bot]', type: 'Bot' }, html_url: 'https://example.test/review',
@@ -218,4 +248,35 @@ test('approval recheck and finisher are bound to the run that claimed the task',
   assert.equal(h.read(20).attempts.length, 1);
   h.context.runId = 50;
   await queue.assertClaim(h, 20);
+});
+test('an unrelated PR wake-up defers a repair without spending capacity; schedule can claim it', async () => {
+  const state = { ...started(20), head, phase: 'awaiting_checks_and_review' };
+  const h = harness([makeIssue()], new Map([[20, state]]), new Map([[20, makePR()]]));
+  h.review(makePR(), { has_any_findings: true, has_unresolved_findings: true });
+  h.context.eventName = 'pull_request_review'; h.context.payload.pull_request = { number: 121 };
+  await queue.prepare(h);
+  assert.equal(h.outputs.run_claude, 'false');
+  assert.equal(h.read(20).phase, 'queued_for_matching_event');
+  assert.equal(h.read(20).repairs, 0);
+  h.context.eventName = 'schedule';
+  await queue.prepare(h);
+  assert.equal(h.outputs.run_claude, 'true');
+  assert.equal(h.outputs.operation, 'repair');
+  assert.equal(h.outputs.expected_head, head);
+  assert.doesNotMatch(h.outputs.claude_args, /Bash\(npm/);
+  assert.equal(h.read(20).repairs, 1);
+});
+test('repair recheck rejects head movement, scope changes and mismatched event context', async () => {
+  const state = queue.claim({ ...started(20), head }, task, 'repair', 51, now);
+  const h = harness([makeIssue()], new Map([[20, state]]), new Map([[20, makePR()]]));
+  h.context.runId = 51; h.context.eventName = 'schedule';
+  await queue.assertClaim(h, 20);
+  h.prs.get(20).head.sha = 'b'.repeat(40);
+  await assert.rejects(queue.assertClaim(h, 20), /revision or scope changed/);
+  h.prs.get(20).head.sha = head;
+  h.prs.get(20).draft = true;
+  await assert.rejects(queue.assertClaim(h, 20), /revision or scope changed/);
+  h.prs.get(20).draft = false;
+  h.context.eventName = 'pull_request_review'; h.context.payload.pull_request = { number: 121 };
+  await assert.rejects(queue.assertClaim(h, 20), /Event does not match/);
 });
