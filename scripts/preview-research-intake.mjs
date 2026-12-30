@@ -12,8 +12,15 @@ const fail = message => {
   process.exit(1);
 };
 
-const summary = process.argv.includes('--summary');
-const path = process.argv.slice(2).find(arg => arg !== '--summary') ?? fileURLToPath(new URL('../data/fixtures/research-intake-preview.json', import.meta.url));
+let summary = false;
+const paths = [];
+for (const arg of process.argv.slice(2)) {
+  if (arg === '--summary') summary = true;
+  else if (arg.startsWith('-')) fail(`Unsupported option ${arg.slice(0, 60)}; supported: --summary, --help`);
+  else paths.push(arg);
+}
+if (paths.length > 1) fail('Expected at most one input file path');
+const path = paths[0] ?? fileURLToPath(new URL('../data/fixtures/research-intake-preview.json', import.meta.url));
 
 let output;
 try {

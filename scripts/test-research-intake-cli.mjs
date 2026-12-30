@@ -70,6 +70,18 @@ test('invalid intake payloads fail concisely', () => {
     assertConcise(failing('--summary', file), /Missing or invalid recordKey/));
 });
 
+test('unsupported options fail concisely before or after a path', () => {
+  assertConcise(failing('--summry'), /Unsupported option --summry/);
+  assertConcise(failing('--summry', fixturePath), /Unsupported option --summry/);
+  assertConcise(failing(fixturePath, '--summry'), /Unsupported option --summry/);
+  assertConcise(failing('--summary', '-x'), /Unsupported option -x/);
+});
+
+test('multiple input paths fail concisely', () => {
+  assertConcise(failing(fixturePath, fixturePath), /at most one input file/);
+  assertConcise(failing('--summary', fixturePath, fixturePath), /at most one input file/);
+});
+
 test('input over 1 MiB fails concisely', () => {
   withTemp(' '.repeat(1024 * 1024 + 1), file => assertConcise(failing(file), /exceeds 1 MiB/));
 });
