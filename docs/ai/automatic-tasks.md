@@ -26,7 +26,7 @@ added. Under Codex **Review code**, select **All PRs** and **On every push**.
 checkpoint. Native review of the Claude-authored pilot was observed after fixing
 that distinction.
 
-Issue changes, review receipts and CI completion wake the queue. A 15-minute
+Issue changes, review receipts and CI completion wake the queue. A 15-minute (minutes 8/23/38/53)
 GitHub schedule catches missed/coalesced events and queued work. GitHub can delay
 scheduled jobs; the interval is not a delivery SLA. **Actions → ApplyFirst
 automatic tasks → Run workflow** runs the same reconciliation on demand. These

@@ -1,7 +1,7 @@
 # ApplyFirst failure notifications
 
 `ApplyFirst automation health` runs after automatic-task workflow completion and
-at minutes 7 and 37 of each hour. It checks GitHub state using read-only repository
+at minutes 11 and 41 of each hour. It checks GitHub state using read-only repository
 and Actions access, then writes only its bot-owned **ApplyFirst automation health**
 issue and comments. It uses no model, Claude token, email-service credential or
 paid API. The checkout is always main; it never executes PR code or artifacts.
