@@ -26,10 +26,12 @@ let output;
 try {
   let text;
   try {
-    if (statSync(path).size > 1024 * 1024) throw new Error('Preview input exceeds 1 MiB');
+    const stats = statSync(path);
+    if (!stats.isFile()) throw new Error('Preview input is not a regular file');
+    if (stats.size > 1024 * 1024) throw new Error('Preview input exceeds 1 MiB');
     text = readFileSync(path, 'utf8');
   } catch (error) {
-    if (error.message === 'Preview input exceeds 1 MiB') throw error;
+    if (error.message === 'Preview input exceeds 1 MiB' || error.message === 'Preview input is not a regular file') throw error;
     throw new Error(`Cannot read input file (${error.code ?? 'unreadable'})`);
   }
   let input;
